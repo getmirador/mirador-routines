@@ -1,34 +1,24 @@
 /**
- * Takes the pictures of Routines at work for Mirador's Plugins page, into SCREENSHOTS_DIR. Opt-in because it is not a
- * test, and like routines-plugin.spec.ts it runs from a Mirador checkout's e2e folder:
- *
- *   cp e2e/screenshots.spec.ts ~/prj/mirador/e2e/routines-screenshots.spec.ts
- *   MIRADOR_ROUTINES_PLUGIN=$PWD MIRADOR_SCREENSHOTS=1 SCREENSHOTS_DIR=$PWD/screenshots scripts/e2e.sh e2e/routines-screenshots.spec.ts
+ * Takes the pictures of Routines at work for Mirador's Plugins page, into SCREENSHOTS_DIR (the plugin's screenshots
+ * folder by default). Opt-in because it is not a test: MIRADOR_SCREENSHOTS=1 scripts/e2e.sh e2e/screenshots.spec.ts
  */
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type FrameLocator, type Locator, type Page } from "@playwright/test";
-import { addWorkspace, createProfile, signIn, untilFramePainted } from "./helpers.ts";
-import { TestHost, writeBunProgram } from "./test-host.ts";
+import { helpers, startHostWithThisPlugin, type TestHost } from "./mirador.ts";
 
 test.skip(process.env.MIRADOR_SCREENSHOTS !== "1", "set MIRADOR_SCREENSHOTS=1 to retake the plugin's screenshots");
 test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, colorScheme: "light" });
 
-const PLUGIN = process.env.MIRADOR_ROUTINES_PLUGIN ?? import.meta.dirname;
-const screenshotsDirectory = process.env.SCREENSHOTS_DIR!;
-const host = new TestHost({ fakePrograms: true });
+const screenshotsDirectory = process.env.SCREENSHOTS_DIR ?? join(import.meta.dirname, "..", "screenshots");
+let host: TestHost;
 
 test.beforeAll(async () => {
-  mkdirSync(join(host.dataDir, "plugins"), { recursive: true });
-  symlinkSync(PLUGIN, join(host.dataDir, "plugins", "routines"));
-  const promptsFile = join(host.root, "prompts");
-  writeBunProgram(host.fakeProgramsDir, "opencode", join(import.meta.dirname, "fake-acp-agent.ts"), { FAKE_ACP_PROMPTS: promptsFile, FAKE_ACP_MODES: "1", FAKE_ACP_MODELS: "1" });
-  writeFileSync(promptsFile, "");
-  await host.start();
+  ({ host } = await startHostWithThisPlugin());
 });
 test.afterAll(async () => {
-  await host.stop();
-  await host.cleanUp();
+  await host?.stop();
+  await host?.cleanUp();
 });
 
 interface Routine {
@@ -117,10 +107,10 @@ async function tidyForScreenshot(page: Page) {
 }
 
 test("screenshots of routines", async ({ page }) => {
-  await signIn(page, host);
-  await addWorkspace(page, host.projectDir);
+  await helpers().signIn(page, host);
+  await helpers().addWorkspace(page, host.projectDir);
   for (const name of ["main-model", "qwen3-coder"]) {
-    const profiles = await createProfile(page, name, "", "", "opencode");
+    const profiles = await helpers().createProfile(page, name, "", "", "opencode");
     await profiles.getByRole("button", { name: "Close" }).click();
   }
   await page.getByLabel("Agent", { exact: true }).selectOption({ label: "main-model · opencode" });
@@ -128,7 +118,7 @@ test("screenshots of routines", async ({ page }) => {
   await page.getByRole("button", { name: "+ New conversation" }).click();
   await expect(page).not.toHaveURL(previousUrl);
   await page.locator(".canvas-panel:visible .workspace-tab-toggle", { hasText: "Routines" }).click();
-  await untilFramePainted(page, page.locator(".canvas-panel:visible .canvas-frame.workspace-tab iframe"));
+  await helpers().untilFramePainted(page, page.locator(".canvas-panel:visible .canvas-frame.workspace-tab iframe"));
   const tab = tabView(page);
 
   for (const routine of ROUTINES) {

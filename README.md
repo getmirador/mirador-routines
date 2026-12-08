@@ -32,10 +32,11 @@ started. An empty tab offers a few routines to start from.
     bun install
     bun run test          # the schedule and the plugin's work
     bun run typecheck
+    scripts/e2e.sh        # the tab in a Mirador test host from MIRADOR_DIR, with Mirador's Playwright
 
-`e2e/routines-plugin.spec.ts` drives the tab in a real Mirador; it needs Mirador's own e2e helpers, so it runs from a
-Mirador checkout, as its header says. `e2e/screenshots.spec.ts` runs the same way and retakes the pictures in
-`screenshots/`.
+`MIRADOR_DIR` is Mirador's checkout, by default `../visualized-claude-sessions`; run `bun install` there first. The
+specs install a copy of the plugin, so a Mirador that links this checkout never runs a test's copy.
+`MIRADOR_SCREENSHOTS=1 scripts/e2e.sh e2e/screenshots.spec.ts` retakes the pictures in `screenshots/`.
 
 Try it in your own Mirador:
 

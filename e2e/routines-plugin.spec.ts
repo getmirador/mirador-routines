@@ -1,50 +1,28 @@
-/**
- * Drives the Routines tab in a real Mirador. It needs Mirador's own e2e helpers, so run it from a Mirador checkout with
- * this plugin's folder named, and the spec inside that checkout's e2e folder:
- *
- *   cp e2e/routines-plugin.spec.ts ~/prj/mirador/e2e/
- *   MIRADOR_ROUTINES_PLUGIN=$PWD scripts/e2e.sh e2e/routines-plugin.spec.ts
- */
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+/** Drives the Routines tab in a real Mirador: scripts/e2e.sh runs it against a test host of Mirador's checkout. */
 import { expect, test, type Page } from "@playwright/test";
-import { addWorkspace, createProfile, createRoom, openProfiles, openProfileTab, openRoomSettings, signIn, untilFramePainted } from "./helpers.ts";
-import { TestHost, writeBunProgram } from "./test-host.ts";
+import { helpers, startHostWithThisPlugin, type HostWithThisPlugin, type TestHost } from "./mirador.ts";
 
-const PLUGIN = process.env.MIRADOR_ROUTINES_PLUGIN ?? import.meta.dirname;
-const host = new TestHost({ fakePrograms: true });
-const promptsFile = join(host.root, "prompts");
-const agentSaw = () => readFileSync(promptsFile, "utf8");
-const agentLog = join(host.root, "agent-log");
-const agentDid = () => readFileSync(agentLog, "utf8");
+let host: TestHost;
+let agentSaw: HostWithThisPlugin["agentSaw"];
+let agentDid: HostWithThisPlugin["agentDid"];
 
 test.describe.configure({ mode: "serial" });
 
 test.beforeAll(async () => {
-  mkdirSync(join(host.dataDir, "plugins"), { recursive: true });
-  symlinkSync(PLUGIN, join(host.dataDir, "plugins", "routines"));
-  writeBunProgram(host.fakeProgramsDir, "opencode", join(import.meta.dirname, "fake-acp-agent.ts"), {
-    FAKE_ACP_PROMPTS: promptsFile,
-    FAKE_ACP_MODES: "1",
-    FAKE_ACP_MODELS: "1",
-    FAKE_ACP_LOG: agentLog,
-  });
-  writeFileSync(promptsFile, "");
-  writeFileSync(agentLog, "");
-  await host.start();
+  ({ host, agentSaw, agentDid } = await startHostWithThisPlugin());
 });
 test.afterAll(async () => {
-  await host.stop();
-  await host.cleanUp();
+  await host?.stop();
+  await host?.cleanUp();
 });
 
 const tabView = (page: Page) => page.frameLocator(".canvas-panel:visible .canvas-frame.workspace-tab iframe");
 const tabToggle = (page: Page) => page.locator(".canvas-panel:visible .workspace-tab-toggle", { hasText: "Routines" });
 
-test("the Routines tab draws the workspace's routines, edits one, and runs it now", async ({ page }) => {
-  await signIn(page, host);
-  await addWorkspace(page, host.projectDir);
-  const profiles = await createProfile(page, "nightly", "", "", "opencode");
+test("the Routines tab draws the workspace's routines, edits one, runs it now, and runs it by itself once it comes due", async ({ page }) => {
+  await helpers().signIn(page, host);
+  await helpers().addWorkspace(page, host.projectDir);
+  const profiles = await helpers().createProfile(page, "nightly", "", "", "opencode");
   await profiles.getByRole("button", { name: "Close" }).click();
   await page.getByLabel("Agent", { exact: true }).selectOption({ label: "nightly · opencode" });
   const previousUrl = page.url();
@@ -53,7 +31,7 @@ test("the Routines tab draws the workspace's routines, edits one, and runs it no
 
   await test.step("the empty tab offers a new routine", async () => {
     await tabToggle(page).click();
-    await untilFramePainted(page, page.locator(".canvas-panel:visible .canvas-frame.workspace-tab iframe"));
+    await helpers().untilFramePainted(page, page.locator(".canvas-panel:visible .canvas-frame.workspace-tab iframe"));
     await expect(tabView(page).locator(".routines h1")).toHaveText("Routines");
     await expect(tabView(page).getByText("Nothing runs here yet.")).toBeVisible();
   });
@@ -181,9 +159,9 @@ test("the Routines tab draws the workspace's routines, edits one, and runs it no
   });
 
   await test.step("a renamed profile keeps its routine: the card names it by its new name, and Run now starts on it", async () => {
-    const dialog = await openProfiles(page);
+    const dialog = await helpers().openProfiles(page);
     await dialog.locator(".profile-list li", { hasText: "nightly" }).click();
-    await openProfileTab(dialog, "Launch");
+    await helpers().openProfileTab(dialog, "Launch");
     await dialog.getByLabel("Profile name").fill("nightly runs");
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
     await dialog.getByRole("button", { name: "Close" }).click();
@@ -197,7 +175,7 @@ test("the Routines tab draws the workspace's routines, edits one, and runs it no
   });
 
   await test.step("a deleted profile is flagged on its routine, whose run fails saying why, and the editor won't save it until another is chosen", async () => {
-    const dialog = await createProfile(page, "spare", "", "", "opencode");
+    const dialog = await helpers().createProfile(page, "spare", "", "", "opencode");
     await dialog.locator(".profile-list li", { hasText: "nightly runs" }).click();
     await dialog.getByRole("button", { name: "Delete profile" }).click();
     await dialog.getByRole("button", { name: "Confirm: Delete profile" }).click();
@@ -232,6 +210,23 @@ test("the Routines tab draws the workspace's routines, edits one, and runs it no
     await expect(tabView(page).locator(".when-words.failed")).toContainText("is not between 0 and 59");
   });
 
+  await test.step("a routine that comes due starts its run by itself, and its history shows how that run ended", async () => {
+    const tab = tabView(page);
+    const runs = tab.locator(".run-list li");
+    const runsBefore = await runs.count();
+    await tab.getByRole("button", { name: "Edit" }).click();
+    await tab.locator('[name="cron"]').fill("* * * * *");
+    await tab.getByRole("button", { name: "Save routine" }).click();
+    await expect(tab.locator(".when-words.failed")).toHaveCount(0);
+    const nextMinuteAndTheCheckAfterIt = 120_000;
+    await expect(runs).toHaveCount(runsBefore + 1, { timeout: nextMinuteAndTheCheckAfterIt });
+    await expect(runs.first().locator(".status")).toHaveText("done");
+    await expect(tab.locator(".routine-list li .history .dot").last()).toHaveClass(/\bfinished\b/);
+    await expect.poll(() => agentSaw().split("Read the newest e2e results.").length - 1).toBe(4);
+    await tab.getByRole("switch", { name: "Switch off" }).click();
+    await expect(tab.getByRole("switch", { name: "Switch on" })).not.toBeChecked();
+  });
+
   await test.step("a run opens the conversation it started", async () => {
     const before = page.url();
     await tabView(page).locator(".run-list li button").first().click();
@@ -245,27 +240,27 @@ test("in a room, Routines posts to the timeline tagging room agents, tracks answ
   const mia = host.admitPerson("Mia");
   const gus = host.admitPerson("Gus");
 
-  await signIn(page, host);
-  const profiles = await createProfile(page, "Builder", "", "", "opencode");
+  await helpers().signIn(page, host);
+  const profiles = await helpers().createProfile(page, "Builder", "", "", "opencode");
   await profiles.getByRole("button", { name: "Close" }).click();
-  await createRoom(page, "Standup", ["Builder"]);
+  await helpers().createRoom(page, "Standup", ["Builder"]);
 
   for (const [person, role] of [["Ava", "Approver"], ["Mia", "Member"], ["Gus", "Guest"]] as const) {
-    const people = await openRoomSettings(page, "Standup", "People");
+    const people = await helpers().openRoomSettings(page, "Standup", "People");
     await people.getByRole("combobox", { name: "Add someone you let in before" }).selectOption({ label: person });
     await people.getByLabel(`Role of ${person}`).selectOption({ label: role });
     await expect(people.getByLabel(`Role of ${person}`)).toHaveValue(role.toLowerCase());
     await people.getByRole("button", { name: "Close" }).click();
   }
 
-  const settings = await openRoomSettings(page, "Standup", "Plugins");
+  const settings = await helpers().openRoomSettings(page, "Standup", "Plugins");
   await settings.getByRole("switch", { name: "Use Routines in this room" }).click();
   await expect(settings.getByRole("switch", { name: "Use Routines in this room" })).toBeChecked();
   await settings.getByRole("button", { name: "Close" }).click();
 
   const roomTab = (p: Page) => p.frameLocator(".canvas-panel:visible .canvas-frame.room-tab iframe");
   await tabToggle(page).click();
-  await untilFramePainted(page, page.locator(".canvas-panel:visible .canvas-frame.room-tab iframe"));
+  await helpers().untilFramePainted(page, page.locator(".canvas-panel:visible .canvas-frame.room-tab iframe"));
   await expect(roomTab(page).getByText("Nothing runs in this room yet.")).toBeVisible();
 
   await roomTab(page).getByRole("button", { name: "New routine" }).click();
