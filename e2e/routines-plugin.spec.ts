@@ -227,6 +227,65 @@ test("the Routines tab draws the workspace's routines, edits one, runs it now, a
     await expect(tab.getByRole("switch", { name: "Switch on" })).not.toBeChecked();
   });
 
+  const listedRuns = page.locator(".workspace > ul li", { hasText: "Check e2e results ·" });
+  const runsFold = page.locator(".workspace .plugin-fold .section-toggle");
+  const listedBefore = await listedRuns.count();
+
+  await test.step("a routine that lets only its failed runs into the list keeps the others quiet in its fold in the sidebar", async () => {
+    const tab = tabView(page);
+    await tab.getByRole("button", { name: "Edit" }).click();
+    await expect(tab.locator('[name="runsInList"]')).toHaveValue("every");
+    await expect(tab.locator('[name="goal"]')).toBeHidden();
+    await tab.locator('[name="runsInList"]').selectOption("failed");
+    await expect(tab.locator(".editor")).toContainText("one that fails comes into the list and tells you.");
+    await tab.getByRole("button", { name: "Save routine" }).click();
+    await expect(tab.locator(".routine-list li .chip.list-rule")).toHaveText("Only failed runs come up");
+
+    await tab.getByRole("button", { name: "Run now" }).click();
+    await expect(runsFold).toHaveText("Check e2e results · 1");
+    await expect.poll(() => agentSaw().split("Read the newest e2e results.").length - 1).toBe(5);
+    await expect(tab.locator(".run-list li").first().locator(".status")).toHaveText("done");
+    await expect(listedRuns).toHaveCount(listedBefore);
+
+    await tab.getByRole("button", { name: "Edit" }).click();
+    await tab.locator('[name="what"]').fill("FAIL The shop is down");
+    await tab.getByRole("button", { name: "Save routine" }).click();
+    await tab.getByRole("button", { name: "Run now" }).click();
+    await expect(tab.locator(".run-list li").first().locator(".status")).toHaveText("failed");
+    await expect(listedRuns).toHaveCount(listedBefore + 1);
+    await expect(listedRuns.locator(".waiting-pill", { hasText: "Failed" })).toHaveCount(1);
+    await expect(runsFold).toHaveText("Check e2e results · 1");
+  });
+
+  await test.step("a routine with a goal asks its run to report on it, brings up a run that said nothing of it, and past its last day says it ended", async () => {
+    const tab = tabView(page);
+    await tab.getByRole("button", { name: "Edit" }).click();
+    await tab.locator('[name="runsInList"]').selectOption("goal");
+    await expect(tab.locator('[name="goal"]')).toBeVisible();
+    await tab.locator('[name="what"]').fill("Read the newest e2e results.");
+    await tab.getByRole("button", { name: "Save routine" }).click();
+    await expect(tab.locator(".notice.failed")).toHaveText("Write the goal a run has to meet to come into the list.");
+    await tab.locator('[name="goal"]').fill("No e2e test fails");
+    await tab.getByRole("button", { name: "Save routine" }).click();
+    await expect(tab.locator(".routine-list li .chip.list-rule")).toHaveText("Comes up when the goal is met");
+
+    await tab.getByRole("button", { name: "Run now" }).click();
+    await expect.poll(agentSaw).toContain("The routine's goal: No e2e test fails");
+    await expect(listedRuns).toHaveCount(listedBefore + 2);
+    await expect(runsFold).toHaveText("Check e2e results · 1");
+
+    const yesterday = new Date(Date.now() - 24 * 3_600_000);
+    const lastDay = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, "0")}-${String(yesterday.getDate()).padStart(2, "0")}`;
+    await tab.getByRole("button", { name: "Edit" }).click();
+    await tab.locator('[name="until"]').fill(lastDay);
+    await tab.getByRole("button", { name: "Save routine" }).click();
+    await tab.getByRole("switch", { name: "Switch on" }).click();
+    const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][yesterday.getMonth()];
+    await expect(tab.locator(".when-words .ended")).toHaveText(`ended ${yesterday.getDate()} ${month}`);
+    await expect(tab.locator(".when-words .countdown")).toHaveCount(0);
+    await tab.getByRole("switch", { name: "Switch off" }).click();
+  });
+
   await test.step("a run opens the conversation it started", async () => {
     const before = page.url();
     await tabView(page).locator(".run-list li button").first().click();

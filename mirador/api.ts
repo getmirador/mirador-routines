@@ -1,5 +1,5 @@
 /**
- * Mirador's canvas plugin API, version 23, as this plugin uses it. Mirador doesn't publish these types yet, so this is a
+ * Mirador's canvas plugin API, version 35, as this plugin uses it. Mirador doesn't publish these types yet, so this is a
  * copy of its shared/canvas-plugins.ts.
  */
 
@@ -76,6 +76,8 @@ export const pluginItemOf = (item: PluginCanvasItem): PluginItem => ({
 /** The conversation a plugin's code runs for, and its items in the canvas there. */
 export interface CanvasPluginContext<Data = unknown> {
   conversationId: string;
+  /** The workspace the conversation works in: its id, name and project folder (not a worktree's). Plugin API 14 brought it. */
+  workspace: PluginWorkspace;
   /** The plugin's items in the conversation, oldest first. */
   items(): PluginItem<Data>[];
   /** Changes one of them in place. Made while a tool runs for the agent, it is the agent's change, and the tab's toggle flashes for it. */
@@ -252,6 +254,12 @@ export interface WorkspaceConversationStart extends ConversationChoices {
   prompt: string;
   /** Its title, kept as one the user typed is, as `title` is for a conversation a tool starts. */
   title?: string;
+  /**
+   * Keeps it in a fold of the workspace's sidebar instead of the list, one fold per `key`, headed by `name` (cut to 60
+   * characters), such as a routine's runs. Its turn ends neither notify the user nor mark it done; a permission request
+   * or question still shows it in the list while it waits. `bringUp` moves it into the list. Plugin API 35 brought it.
+   */
+  fold?: { key: string; name: string };
 }
 
 /** What a plugin's workspace tab reaches: its workspace, what it keeps for that workspace, and a way to say its state changed. */
@@ -281,6 +289,13 @@ export interface WorkspaceTabContext {
    * it take the profile's id.
    */
   profileChoices(profileId: string): Promise<ProfileChoices | null>;
+  /**
+   * Moves a conversation the plugin keeps in a sidebar fold of this workspace into the list, as one that waits for the
+   * user, and tells the user its turn ended as any conversation's turn end does, once it has; one still at work tells
+   * the user when it ends. Does nothing for one already in the list, and throws for one that isn't this workspace's or
+   * that this plugin didn't start. Plugin API 35 brought it.
+   */
+  bringUp(conversationId: string): void;
 }
 
 /** What a profile's agent offers a conversation, each by the id `startConversation` takes and the name the agent gives it. */

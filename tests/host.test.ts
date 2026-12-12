@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, setSystemTime } from "bun:test";
-import host, { checkAll, checkRooms, promptFor, roomPromptFor, tellRoomRunAnswered, watchWorkspaces, type RoomRoutine, type RoomRun, type Routine, type Run, type ShownRoomRoutine, type ShownRoutine } from "../host.ts";
+import host, { GOAL_TOOL, checkAll, checkRooms, comesUp, promptFor, roomPromptFor, tellRoomRunAnswered, watchWorkspaces, type RoomRoutine, type RoomRun, type Routine, type Run, type ShownRoomRoutine, type ShownRoutine } from "../host.ts";
 import type { PluginActivityEvent, PluginBackgroundContext, PluginRoomAgent, RoomPluginPost, RoomTabContext, StartedConversation, WorkspaceConversationStart, WorkspaceTabContext } from "../mirador/api.ts";
 import { runTitle, type Schedule } from "../schedule.ts";
 
@@ -15,6 +15,8 @@ interface FakeWorkspace {
   folder: string;
   kept: Record<string, unknown>;
   started: WorkspaceConversationStart[];
+  /** The conversations the plugin brought up from a fold into the list. */
+  broughtUp: string[];
   /** The profiles whose agent the tab asked what it offers. */
   asked: string[];
   refreshes: number;
@@ -26,7 +28,7 @@ function fakeContext(workspaces: { id: string; name: string; routines?: unknown[
   const contexts = new Map<string, WorkspaceTabContext>();
   for (const { id, name, routines = [], fired = {}, runs = [] } of workspaces) {
     const storage = storageOf({ routines, fired, runs });
-    const workspace: FakeWorkspace = { id, name, folder: `/tmp/${name}`, kept: storage.kept, started: [], asked: [], refreshes: 0 };
+    const workspace: FakeWorkspace = { id, name, folder: `/tmp/${name}`, kept: storage.kept, started: [], broughtUp: [], asked: [], refreshes: 0 };
     made.push(workspace);
     contexts.set(id, {
       workspace: { id, name, folder: workspace.folder },
@@ -41,6 +43,7 @@ function fakeContext(workspaces: { id: string; name: string; routines?: unknown[
         workspace.started.push(start);
         return { id: `c-${workspace.started.length}`, profile: start.profileId } as StartedConversation;
       },
+      bringUp: (conversationId) => void workspace.broughtUp.push(conversationId),
       profileChoices: async (profileId) => {
         workspace.asked.push(profileId);
         return { models: [{ id: "opus", name: "Opus 5.5" }, { id: "haiku", name: "Haiku 5.5" }], efforts: [{ id: "low", name: "Low" }, { id: "high", name: "High" }] };
@@ -70,6 +73,9 @@ const routine = (over: Partial<Routine> & { id: string }): Routine => ({
   outcome: over.outcome ?? "a page listing what failed and why",
   schedule: over.schedule ?? ({ kind: "weekdays", time: "09:00" } as Schedule),
   on: over.on ?? true,
+  ...(over.until !== undefined && { until: over.until }),
+  ...(over.runsInList !== undefined && { runsInList: over.runsInList }),
+  ...(over.goal !== undefined && { goal: over.goal }),
 });
 
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 10, day, hour, minute);
@@ -437,6 +443,144 @@ describe("a run's conversation ending", () => {
   });
 });
 
+describe("a routine with a last day", () => {
+  afterEach(() => setSystemTime());
+  const save = (context: WorkspaceTabContext, written: Routine) => host.workspaceTab!.action!({ kind: "save", routine: written }, context as never);
+
+  test("runs on its last day and on none after it, not even for a slot missed before the end", async () => {
+    const { context } = fakeContext([{ id: "w1", name: "shop", routines: [routine({ id: "r1", until: "2026-11-13" })], fired: { r1: at(12, 9).getTime() } }]);
+    expect((await checkAll(context, at(13, 9))).map((run) => run.title)).toEqual(["Check e2e results · 13 Nov"]);
+    expect(await checkAll(context, at(16, 9))).toEqual([]);
+    const missed = fakeContext([{ id: "w1", name: "shop", routines: [routine({ id: "r1", until: "2026-11-13" })], fired: { r1: at(12, 9).getTime() } }]);
+    expect(await checkAll(missed.context, at(14, 10)), "Friday's slot slept through, seen on Saturday").toEqual([]);
+  });
+
+  test("shows when it ends, with no slot after its last day, and none at all once it ended", () => {
+    const { tabContext } = fakeContext([{ id: "w1", name: "shop", routines: [routine({ id: "r1", until: "2026-11-13" })] }]);
+    setSystemTime(at(12, 10));
+    const shown = () => (host.workspaceTab!.state!(tabContext("w1") as never) as { routines: ShownRoutine[] }).routines[0]!;
+    expect(shown()).toMatchObject({ endsAt: at(14, 0).getTime() - 1, nextRunAt: at(13, 9).getTime(), upcoming: [at(13, 9).getTime()] });
+    setSystemTime(at(16, 10));
+    expect(shown()).toMatchObject({ endsAt: at(14, 0).getTime() - 1, nextRunAt: null, nextRun: null, upcoming: [] });
+  });
+
+  test("given a later last day once it ended, starts from now, with no catch-up run", async () => {
+    const ended = routine({ id: "r1", until: "2026-11-13" });
+    const { context, tabContext } = fakeContext([{ id: "w1", name: "shop", routines: [ended], fired: { r1: at(13, 9).getTime() } }]);
+    setSystemTime(at(18, 10));
+    await save(tabContext("w1"), { ...ended, until: "2026-11-30" });
+    expect(await checkAll(context, at(18, 10))).toEqual([]);
+    expect((await checkAll(context, at(19, 9))).map((run) => run.title)).toEqual(["Check e2e results · 19 Nov"]);
+  });
+
+  test("is saved with the day the editor sent, without one for an empty field, and not with one that isn't a day", async () => {
+    const { tabContext, workspaces } = fakeContext([{ id: "w1", name: "shop" }]);
+    await save(tabContext("w1"), routine({ id: "r1", until: "2026-11-30" }));
+    expect((workspaces[0]!.kept["routines"] as Routine[])[0]!.until).toBe("2026-11-30");
+    await save(tabContext("w1"), routine({ id: "r1", until: "" }));
+    expect((workspaces[0]!.kept["routines"] as Routine[])[0]).not.toHaveProperty("until");
+    for (const until of ["30/11/2026", "2026-02-30"]) {
+      expect(() => save(tabContext("w1"), routine({ id: "r1", until }))).toThrow("Give the last day it runs as a date, or leave it empty.");
+    }
+  });
+});
+
+describe("a routine that keeps its runs in a fold", () => {
+  const ending = (conversationId: string, ended: "finished" | "failed" | "stopped"): PluginActivityEvent => ({
+    kind: "turn-ended",
+    ended,
+    conversationId,
+    conversationTitle: "Price watch · 12 Nov",
+    at: at(12, 9, 40).getTime(),
+  });
+  const reportGoal = (conversationId: string, met: boolean, summary: string) => host.tools[GOAL_TOOL]!.run({ met, summary }, { conversationId } as never);
+
+  test("starts each run in the fold of its routine, named after it, and one that lets every run into the list in none", async () => {
+    const { context, workspaces } = fakeContext([
+      {
+        id: "w1",
+        name: "shop",
+        routines: [routine({ id: "r1", name: "Price watch", runsInList: "failed" }), routine({ id: "r2", name: " ", runsInList: "goal", goal: "Under 100" }), routine({ id: "r3", name: "Every run" })],
+      },
+    ]);
+    const runs = await checkAll(context, at(12, 9));
+    expect(workspaces[0]!.started.map(({ fold }) => fold)).toEqual([{ key: "r1", name: "Price watch" }, { key: "r2", name: "Untitled routine" }, undefined]);
+    expect(runs.map(({ inFold }) => inFold)).toEqual(["failed", "goal", undefined]);
+  });
+
+  test("whose goal decides, asks the run's agent to report on the goal with its tool", () => {
+    const prompt = promptFor(routine({ id: "r1", runsInList: "goal", goal: "  The price is under 100  " }));
+    expect(prompt).toContain("\n\nThe routine's goal: The price is under 100\nBefore you end, call the canvas tool routine_goal through use_tool");
+    expect(promptFor(routine({ id: "r1", runsInList: "failed", goal: "ignored" }))).not.toContain("goal");
+  });
+
+  test("brings up a run that failed always, and under a goal one that met it or said nothing of it; one stopped or brought up already stays", () => {
+    const run = (over: Partial<Run>): Run => ({ routineId: "r1", routineName: "Price watch", slot: 1, startedAt: 1, conversationId: "c-1", title: "t", status: "finished", endedAt: 2, ...over });
+    const met = { met: true, summary: "99" };
+    const notMet = { met: false, summary: "120" };
+    expect(comesUp(run({ status: "failed" }))).toBe(false);
+    expect(comesUp(run({ inFold: "failed", status: "failed" }))).toBe(true);
+    expect(comesUp(run({ inFold: "failed", status: "finished" }))).toBe(false);
+    expect(comesUp(run({ inFold: "goal", status: "failed", verdict: notMet }))).toBe(true);
+    expect(comesUp(run({ inFold: "goal", status: "finished", verdict: met }))).toBe(true);
+    expect(comesUp(run({ inFold: "goal", status: "finished" }))).toBe(true);
+    expect(comesUp(run({ inFold: "goal", status: "finished", verdict: notMet }))).toBe(false);
+    expect(comesUp(run({ inFold: "goal", status: "stopped" }))).toBe(false);
+    expect(comesUp(run({ inFold: "goal", status: "finished", verdict: met, broughtUp: true }))).toBe(false);
+  });
+
+  test("keeps what the agent said of the goal, and brings the run up into the list as its turn ends only when the goal is met", async () => {
+    const { context, workspaces } = fakeContext([{ id: "w1", name: "shop", routines: [routine({ id: "r1", name: "Price watch", runsInList: "goal", goal: "Under 100" })] }]);
+    watchWorkspaces(context);
+    await checkAll(context, at(12, 9));
+    await checkAll(context, at(13, 9));
+    expect(reportGoal("c-1", false, " 120 today ")).toBe("Noted: the goal isn't met.");
+    expect(reportGoal("c-2", true, "99 today")).toBe("Noted: the goal is met.");
+    host.activity!(ending("c-1", "finished"), { storage: storageOf() } as never);
+    host.activity!(ending("c-2", "finished"), { storage: storageOf() } as never);
+    expect(workspaces[0]!.broughtUp).toEqual(["c-2"]);
+    expect(runsKept(workspaces[0]!).map(({ conversationId, verdict, broughtUp }) => ({ conversationId, verdict, broughtUp }))).toEqual([
+      { conversationId: "c-1", verdict: { met: false, summary: "120 today" }, broughtUp: undefined },
+      { conversationId: "c-2", verdict: { met: true, summary: "99 today" }, broughtUp: true },
+    ]);
+    host.activity!(ending("c-2", "finished"), { storage: storageOf() } as never);
+    expect(workspaces[0]!.broughtUp, "once").toEqual(["c-2"]);
+  });
+
+  test("still marks the run ended when Mirador won't bring it up", async () => {
+    const { context, workspaces, tabContext } = fakeContext([{ id: "w1", name: "shop", routines: [routine({ id: "r1", runsInList: "failed" })] }]);
+    tabContext("w1").bringUp = () => {
+      throw new Error("There is no conversation c-1 in this workspace.");
+    };
+    watchWorkspaces(context);
+    await checkAll(context, at(12, 9));
+    const logged = console.error;
+    console.error = () => {};
+    try {
+      host.activity!(ending("c-1", "failed"), { storage: storageOf() } as never);
+    } finally {
+      console.error = logged;
+    }
+    expect(runsKept(workspaces[0]!)[0]).toMatchObject({ status: "failed", broughtUp: true });
+  });
+
+  test("hears no goal from a conversation that isn't one of its runs", () => {
+    watchWorkspaces(fakeContext([{ id: "w1", name: "shop" }]).context);
+    expect(() => reportGoal("someone-else", true, "done")).toThrow("This conversation isn't a routine's run, so it has no goal to report on.");
+  });
+
+  test("is saved with its choice of runs and its goal, and not under a goal left empty or a choice it doesn't know", async () => {
+    const { tabContext, workspaces } = fakeContext([{ id: "w1", name: "shop" }]);
+    const save = (written: Routine) => host.workspaceTab!.action!({ kind: "save", routine: written }, tabContext("w1") as never);
+    await save(routine({ id: "r1", runsInList: "goal", goal: " Under 100 " }));
+    expect((workspaces[0]!.kept["routines"] as Routine[])[0]).toMatchObject({ runsInList: "goal", goal: "Under 100" });
+    await save(routine({ id: "r1", runsInList: "every", goal: "Under 100" }));
+    expect((workspaces[0]!.kept["routines"] as Routine[])[0]).not.toContainAnyKeys(["runsInList", "goal"]);
+    expect(() => save(routine({ id: "r1", runsInList: "goal", goal: "  " }))).toThrow("Write the goal a run has to meet to come into the list.");
+    expect(() => save(routine({ id: "r1", runsInList: "some" as never }))).toThrow("Choose which runs come into the list: every, failed, goal.");
+  });
+});
+
 test("a run's message says what to do, what should come of it, and that it is a scheduled run", () => {
   expect(promptFor(routine({ id: "r1", what: "Read the newest e2e results", outcome: "a page listing what failed and why" }))).toBe(
     "Read the newest e2e results\n\n---\nThis is a scheduled run of the routine \"Check e2e results\". End with a page listing what failed and why.",
@@ -498,6 +642,14 @@ describe("room routines", () => {
     outcome: over.outcome ?? "a short summary for the room",
     schedule: over.schedule ?? ({ kind: "weekdays", time: "09:00" } as Schedule),
     on: over.on ?? true,
+    ...(over.until !== undefined && { until: over.until }),
+  });
+
+  test("posts on its last day and on none after it", () => {
+    const fake = fakeRoomContext([{ id: "room-1", name: "Studio", routines: [roomRoutine({ id: "rr1", until: "2026-11-13" })], fired: { rr1: at(12, 9).getTime() } }]);
+    expect(checkRooms(fake.context, at(13, 9))).toHaveLength(1);
+    expect(checkRooms(fake.context, at(16, 9))).toEqual([]);
+    expect(fake.rooms[0]!.posted).toHaveLength(1);
   });
 
   test("posts to the room tagging its agents when due, and finishes when all tagged agents answer", () => {

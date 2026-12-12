@@ -200,3 +200,20 @@ export const runTitle = (name: string, slot: Date) => `${name} · ${slot.getDate
 /** How a slot's time shows, as the clock the user reads. */
 export const clockWords = (at: Date) =>
   `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+
+const LAST_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** Whether a routine's last day is written as a date input writes one, YYYY-MM-DD, naming a day the calendar has. */
+export function isLastDay(until: string): boolean {
+  const [, year, month, day] = LAST_DAY.exec(until) ?? [];
+  if (!year) return false;
+  const date = new Date(Number(year), Number(month) - 1, Number(day));
+  return date.getFullYear() === Number(year) && date.getMonth() === Number(month) - 1 && date.getDate() === Number(day);
+}
+
+/** The last moment of a routine's last day, YYYY-MM-DD, on the user's clock, as milliseconds since the epoch; null for no last day. */
+export function lastDayEnds(until: string | null | undefined): number | null {
+  if (!until || !isLastDay(until)) return null;
+  const [, year, month, day] = LAST_DAY.exec(until)!;
+  return new Date(Number(year), Number(month) - 1, Number(day) + 1).getTime() - 1;
+}

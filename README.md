@@ -10,6 +10,19 @@ effort, or on ones of its own, chosen from those the profile's agent offers. Whe
 conversation for it in the workspace, which works on the message and then waits for you like any other: a *Done* mark
 in the sidebar, a notification, a place in the phone app.
 
+A routine that runs often can keep its runs out of the way. Under **Runs in the list**, *Only failed runs* keeps each
+run in a fold of the routine's own in the workspace's sidebar, where it works quietly: no notification, no *Done*
+mark. A run that fails comes into the list and tells you. *When the goal is met, or it fails* also takes a goal, such as
+"the flight costs less than 300 EUR": the run's agent says whether the goal is met with the `routine_goal` tool, and
+a run that meets it comes into the list. A run that asks you something, or that you write in, comes into the list too.
+**Run until** sets a last day: the routine stops after it, whatever came of its runs, and a later day starts it again
+from then.
+
+A run is judged on the turn it ends. One whose agent ends its turn to wait for a background job is judged then, so in
+goal mode it comes into the list early when it hasn't said anything of the goal yet. A run on a profile that turns
+Routines off, or in a sandbox Routines isn't let into, can't reach `routine_goal`, so it comes into the list as one that
+said nothing.
+
 In a room (enable **Routines** in **Room Settings → Plugins**), each routine posts to the room timeline on schedule, tagging the room agents you choose—or posting a plain scheduled message with no agents tagged—so everyone in the room sees the run and its thread. The room's owner and approvers can add, edit, skip, and run routines; collaborators and members see the **Routines** tab read-only and can jump straight to any run's message in the room.
 
 Slots missed while the Mac slept come back as one run, so a

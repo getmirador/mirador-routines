@@ -1,6 +1,7 @@
 import type {
   CanvasHost,
   CanvasPluginStorage,
+  CanvasToolContext,
   PluginActivityEvent,
   PluginBackgroundContext,
   PluginRoomAgent,
@@ -10,12 +11,24 @@ import type {
   StartedConversation,
   WorkspaceTabContext,
 } from "./mirador/api.ts";
-import { MONTHS_ABBREVIATED, UnusableSchedule, clockWords, describeSchedule, dueSlot, nextSlot, runTitle, slotsBetween, type Schedule } from "./schedule.ts";
+import { MONTHS_ABBREVIATED, UnusableSchedule, clockWords, describeSchedule, dueSlot, isLastDay, lastDayEnds, nextSlot, runTitle, slotsBetween, type Schedule } from "./schedule.ts";
 
 /** A model or effort the profile's agent offered, kept with its name for the tab to show. */
 export interface Offered {
   id: string;
   name: string;
+}
+
+/**
+ * Which of a routine's runs come into the workspace's list: every one, as before 0.6.0; or, keeping its runs in a sidebar
+ * fold of their own, those that failed; or those that met its goal, failed, or said nothing of the goal.
+ */
+export type RunsInList = "every" | "failed" | "goal";
+
+/** What a run's agent said of its routine's goal. */
+export interface Verdict {
+  met: boolean;
+  summary: string;
 }
 
 /** A job a workspace runs on its own: what to do, what should come of it, and when. */
@@ -34,6 +47,12 @@ export interface Routine {
   outcome: string;
   schedule: Schedule;
   on: boolean;
+  /** The last day it runs, YYYY-MM-DD; none, or null, for no end. */
+  until?: string | null;
+  /** Which of its runs come into the list; none for every run. */
+  runsInList?: RunsInList;
+  /** What has to be true for a run to come into the list, under `runsInList` "goal". */
+  goal?: string;
 }
 
 /** One run of a routine, kept so the tab can say what happened while the user was away. */
@@ -50,6 +69,12 @@ export interface Run {
   endedAt: number | null;
   /** Why it couldn't start, on a run that failed to. */
   problem?: string;
+  /** Only on a run started in its routine's sidebar fold: which runs the fold lets into the list. */
+  inFold?: Exclude<RunsInList, "every">;
+  /** What its agent said of the routine's goal, once it did. */
+  verdict?: Verdict;
+  /** Brought up from its routine's fold into the list. */
+  broughtUp?: true;
 }
 
 /** A routine scheduled in a room: posts to the room timeline, optionally tagging one or more of the room's agents. */
@@ -64,6 +89,8 @@ export interface RoomRoutine {
   outcome: string;
   schedule: Schedule;
   on: boolean;
+  /** The last day it runs, YYYY-MM-DD; none, or null, for no end. */
+  until?: string | null;
 }
 
 /** One run of a room routine, linked to the message it posted in the room. */
@@ -89,6 +116,7 @@ export interface ShownRoomRoutine extends RoomRoutine {
   upcoming: number[];
   skipped: number | null;
   problem: string | null;
+  endsAt: number | null;
 }
 
 /** A routine as the tab sees it: with what its schedule says, when it next runs, and its slots in the coming week. */
@@ -101,6 +129,8 @@ export interface ShownRoutine extends Routine {
   /** The slot the user chose not to run, as milliseconds since the epoch; `nextRunAt` is the one after it. */
   skipped: number | null;
   problem: string | null;
+  /** The last moment of its last day, as milliseconds since the epoch; null for no end. */
+  endsAt: number | null;
 }
 
 /** How often the clock is looked at again. A timer's wait can stop counting while the computer sleeps, so this is short. */
@@ -149,9 +179,18 @@ function setSkip(context: { storage: CanvasPluginStorage }, routineId: string, s
   context.storage.set("skipped", slot === null ? others : { ...others, [routineId]: slot });
 }
 
-/** The message the run's conversation starts on: the work, and what should come of it. */
-export const promptFor = (routine: Routine) =>
-  `${routine.what}\n\n---\nThis is a scheduled run of the routine "${routine.name}". End with ${routine.outcome.trim() || "a short page saying what you found"}.`;
+/** The canvas tool a run's agent reports on its routine's goal with. */
+export const GOAL_TOOL = "routine_goal";
+
+/** The message the run's conversation starts on: the work, what should come of it, and the goal to report on, under one. */
+export function promptFor(routine: Routine) {
+  const ending = `This is a scheduled run of the routine "${routine.name}". End with ${routine.outcome.trim() || "a short page saying what you found"}.`;
+  const goal =
+    routine.runsInList === "goal"
+      ? `\n\nThe routine's goal: ${routine.goal?.trim()}\nBefore you end, call the canvas tool ${GOAL_TOOL} through use_tool, with met: true if the goal is met and false if it isn't, and a one-line summary of why.`
+      : "";
+  return `${routine.what}\n\n---\n${ending}${goal}`;
+}
 
 /** The message a room routine posts to the room timeline: tagging its agents, or plain text when tagging none. */
 export const roomPromptFor = (routine: RoomRoutine) => {
@@ -170,13 +209,17 @@ function nextRunAfter(schedule: Schedule, after: Date, skipped: number | null): 
   return next !== null && next.getTime() === skipped ? nextSlot(schedule, next) : next;
 }
 
-/** A routine whose schedule can't be read says so, and holds nothing else up. */
-function showRoutine<T extends { name: string; schedule: Schedule }>(routine: T, skipped: number | null = null): T & { words: string; nextRun: string | null; nextRunAt: number | null; upcoming: number[]; skipped: number | null; problem: string | null } {
+type Shown = { words: string; nextRun: string | null; nextRunAt: number | null; upcoming: number[]; skipped: number | null; problem: string | null; endsAt: number | null };
+
+/** A routine whose schedule can't be read says so, and holds nothing else up; one with a last day shows no slot after it. */
+function showRoutine<T extends { name: string; schedule: Schedule; until?: string | null }>(routine: T, skipped: number | null = null): T & Shown {
   const words = describeSchedule(routine.schedule);
   const now = new Date();
+  const endsAt = lastDayEnds(routine.until);
+  const beforeTheEnd = (slot: Date | null) => (slot !== null && (endsAt === null || slot.getTime() <= endsAt) ? slot : null);
   try {
-    const upcoming = slotsBetween(routine.schedule, now, new Date(now.getTime() + WEEK_MS), UPCOMING_SHOWN);
-    const next = upcoming.find((slot) => slot.getTime() !== skipped) ?? nextRunAfter(routine.schedule, now, skipped);
+    const upcoming = slotsBetween(routine.schedule, now, new Date(now.getTime() + WEEK_MS), UPCOMING_SHOWN).filter(beforeTheEnd);
+    const next = beforeTheEnd(upcoming.find((slot) => slot.getTime() !== skipped) ?? nextRunAfter(routine.schedule, now, skipped));
     return {
       ...routine,
       words,
@@ -185,14 +228,22 @@ function showRoutine<T extends { name: string; schedule: Schedule }>(routine: T,
       upcoming: upcoming.map((slot) => slot.getTime()),
       skipped,
       problem: null,
+      endsAt,
     };
   } catch (error) {
-    return { ...routine, words, nextRun: null, nextRunAt: null, upcoming: [], skipped: null, problem: error instanceof Error ? error.message : String(error) };
+    return { ...routine, words, nextRun: null, nextRunAt: null, upcoming: [], skipped: null, problem: error instanceof Error ? error.message : String(error), endsAt };
   }
 }
 
-/** The slot this routine is due for now, or null when it isn't or its schedule can't be read. */
-function dueSlotFor(routine: Pick<Routine, "name" | "schedule">, lastFired: number | null, now: Date): Date | null {
+/** Its last day is over, so it runs no more, whatever came of its runs. */
+const hasEnded = (routine: { until?: string | null }, now: Date) => {
+  const endsAt = lastDayEnds(routine.until);
+  return endsAt !== null && now.getTime() > endsAt;
+};
+
+/** The slot this routine is due for now, or null when it isn't, its last day is over, or its schedule can't be read. */
+function dueSlotFor(routine: Pick<Routine, "name" | "schedule" | "until">, lastFired: number | null, now: Date): Date | null {
+  if (hasEnded(routine, now)) return null;
   try {
     return dueSlot(routine.schedule, lastFired === null ? null : new Date(lastFired), now);
   } catch (error) {
@@ -222,7 +273,7 @@ function skipsSlot(workspace: { storage: CanvasPluginStorage }, routine: { id: s
 }
 
 /** Marks the slots that passed as run, so a routine switched on or given a new schedule starts from now, not with a catch-up. */
-function startFromNow(context: { storage: CanvasPluginStorage }, routine: Pick<Routine, "id" | "name" | "schedule">) {
+function startFromNow(context: { storage: CanvasPluginStorage }, routine: Pick<Routine, "id" | "name" | "schedule" | "until">) {
   const fired = firedIn(context);
   const passed = dueSlotFor(routine, fired[routine.id] ?? null, new Date());
   if (passed !== null) context.storage.set("fired", { ...fired, [routine.id]: passed.getTime() });
@@ -244,6 +295,9 @@ let opened: PluginBackgroundContext | null = null;
 
 const contexts = () => (opened === null ? [] : opened.workspaces().map(({ id }) => opened!.inWorkspace(id)));
 
+/** Which runs a routine's fold lets into the list; null for a routine whose runs all go into the list. */
+const foldRuleOf = ({ runsInList = "every" }: Routine) => (runsInList === "every" ? null : runsInList);
+
 /** Starts one routine's conversation in its workspace, and returns the run to keep, saying why it couldn't start. */
 async function startRun(context: WorkspaceTabContext, routine: Routine, slot: Date): Promise<Run> {
   const begun = { routineId: routine.id, routineName: routine.name, slot: slot.getTime(), startedAt: Date.now(), title: runTitle(routine.name, slot) };
@@ -252,6 +306,7 @@ async function startRun(context: WorkspaceTabContext, routine: Routine, slot: Da
     return { ...begun, conversationId: "", status: "failed", endedAt: Date.now(), problem };
   };
   if (!profileOf(context, routine)) return failed(profileGone(routine));
+  const inFold = foldRuleOf(routine);
   try {
     const started: StartedConversation = await context.startConversation({
       profileId: routine.profile.id,
@@ -259,8 +314,9 @@ async function startRun(context: WorkspaceTabContext, routine: Routine, slot: Da
       title: begun.title,
       model: routine.model?.id,
       effort: routine.effort?.id,
+      ...(inFold && { fold: { key: routine.id, name: routine.name.trim() || "Untitled routine" } }),
     });
-    return { ...begun, conversationId: started.id, status: "running", endedAt: null };
+    return { ...begun, conversationId: started.id, status: "running", endedAt: null, ...(inFold && { inFold }) };
   } catch (error) {
     return failed(error instanceof Error ? error.message : String(error));
   }
@@ -407,15 +463,56 @@ export function tellRoomRunAnswered(event: PluginRoomAnswerEvent, context: RoomT
   context.changed();
 }
 
-/** The run whose conversation ended takes its status, so the tab says what came of it. */
+/** The workspace whose routine started the conversation, and the run it started; none for a conversation no routine started. */
+function runOf(conversationId: string): { workspace: WorkspaceTabContext; runs: Run[]; run: Run } | null {
+  for (const workspace of contexts()) {
+    const runs = runsIn(workspace);
+    const run = runs.find((each) => each.conversationId === conversationId && conversationId !== "");
+    if (run) return { workspace, runs, run };
+  }
+  return null;
+}
+
+/**
+ * Whether a run kept in its routine's fold comes into the list once its turn ended: one that failed always, and under a
+ * goal one that met it or said nothing of it. One the user stopped stays, as they know of it.
+ */
+export function comesUp({ inFold, status, verdict, broughtUp }: Run): boolean {
+  if (!inFold || broughtUp) return false;
+  if (status === "failed") return true;
+  return inFold === "goal" && status === "finished" && (verdict === undefined || verdict.met);
+}
+
+/** The run whose conversation ended takes its status, so the tab says what came of it, and comes up into the list if it should. */
 function tellRunEnded(event: PluginActivityEvent) {
   if (event.kind !== "turn-ended") return;
-  const workspace = contexts().find((context) => runsIn(context).some((run) => run.conversationId === event.conversationId && run.conversationId !== ""));
-  if (!workspace) return;
-  const runs = runsIn(workspace);
-  if (!runs.some((run) => run.conversationId === event.conversationId && run.status === "running")) return;
-  saveRuns(workspace, runs.map((run) => (run.conversationId === event.conversationId ? { ...run, status: event.ended, endedAt: event.at } : run)));
+  const found = runOf(event.conversationId);
+  if (!found || found.run.status !== "running") return;
+  const { workspace, runs, run } = found;
+  const ended: Run = { ...run, status: event.ended, endedAt: event.at };
+  const bringsUp = comesUp(ended);
+  saveRuns(workspace, runs.map((each) => (each === run ? { ...ended, ...(bringsUp && { broughtUp: true as const }) } : each)));
+  if (bringsUp) bringUp(workspace, ended);
   workspace.changed();
+}
+
+function bringUp(workspace: WorkspaceTabContext, run: Run) {
+  try {
+    workspace.bringUp(run.conversationId);
+  } catch (error) {
+    console.error(`the routine "${run.routineName}" couldn't bring its run up into the list:`, error);
+  }
+}
+
+/** Keeps what a run's agent said of its routine's goal, for the tab and for whether the run comes into the list. */
+export function reportGoal(input: unknown, { conversationId }: Pick<CanvasToolContext, "conversationId">): string {
+  const { met, summary } = input as Verdict;
+  const found = runOf(conversationId);
+  if (!found) throw new Error("This conversation isn't a routine's run, so it has no goal to report on.");
+  const { workspace, runs, run } = found;
+  saveRuns(workspace, runs.map((each) => (each === run ? { ...each, verdict: { met, summary: summary.trim() } } : each)));
+  workspace.changed();
+  return met ? "Noted: the goal is met." : "Noted: the goal isn't met.";
 }
 
 /**
@@ -465,6 +562,9 @@ const blankRoutine = (): Routine => ({
   outcome: "",
   schedule: { kind: "weekdays", time: "09:00" },
   on: true,
+  until: null,
+  runsInList: "every",
+  goal: "",
 });
 
 type TabAction =
@@ -479,9 +579,43 @@ type TabAction =
   | { kind: "choices"; profileId: string };
 
 /** The routine as the editor sent it back, without what the tab showed beside it. */
-const ownFields = ({ id, name, profile, model, effort, what, outcome, schedule, on }: Routine): Routine => ({ id, name, profile, model, effort, what, outcome, schedule, on });
+function ownFields({ id, name, profile, model, effort, what, outcome, schedule, on, until, runsInList = "every", goal = "" }: Routine): Routine {
+  const lastDay = lastDayOf(until);
+  return {
+    id,
+    name,
+    profile,
+    model,
+    effort,
+    what,
+    outcome,
+    schedule,
+    on,
+    ...(lastDay && { until: lastDay }),
+    ...(runsInList !== "every" && { runsInList }),
+    ...(runsInList === "goal" && { goal: goal.trim() }),
+  };
+}
+
+/** A last day as the editor sent it: none for an empty field; throws for one that isn't a day. */
+function lastDayOf(until: string | null | undefined): string | null {
+  if (!until) return null;
+  if (!isLastDay(until)) throw new Error("Give the last day it runs as a date, or leave it empty.");
+  return until;
+}
+
+const RUNS_IN_LIST: RunsInList[] = ["every", "failed", "goal"];
+
+/** Throws, saying what to change, for a choice of runs in the list that can't work. */
+function checkRunsInList({ runsInList = "every", goal = "" }: Routine) {
+  if (!RUNS_IN_LIST.includes(runsInList)) throw new Error(`Choose which runs come into the list: ${RUNS_IN_LIST.join(", ")}.`);
+  if (runsInList === "goal" && goal.trim() === "") throw new Error("Write the goal a run has to meet to come into the list.");
+}
 
 const sameSchedule = (one: Schedule, other: Schedule) => JSON.stringify(one) === JSON.stringify(other);
+
+/** It had run its last day, so a later last day starts it from now, as switching it back on does, with no catch-up run. */
+const endedBefore = (before: { until?: string | null } | undefined) => before !== undefined && hasEnded(before, new Date());
 
 function routineIn(context: WorkspaceTabContext, id: string): Routine {
   const routine = routinesIn(context).find((each) => each.id === id);
@@ -501,12 +635,13 @@ const tabAction = {
       case "save": {
         const profile = profileOf(context, asked.routine);
         if (!profile) throw new Error("Choose a profile for it to run on.");
+        checkRunsInList(asked.routine);
         const routine = ownFields({ ...asked.routine, profile: { id: profile.id, name: profile.name } });
         const routines = routinesIn(context);
         const before = routines.find((each) => each.id === routine.id);
         const rescheduled = before !== undefined && !sameSchedule(before.schedule, routine.schedule);
         if (rescheduled) setSkip(context, routine.id, null);
-        if (routine.on && (rescheduled || before?.on === false)) startFromNow(context, routine);
+        if (routine.on && (rescheduled || before?.on === false || endedBefore(before))) startFromNow(context, routine);
         saveRoutines(context, before ? routines.map((each) => (each.id === routine.id ? routine : each)) : [routine, ...routines]);
         context.changed();
         return shownIn(context, routine);
@@ -557,6 +692,7 @@ const blankRoomRoutine = (): RoomRoutine => ({
   outcome: "",
   schedule: { kind: "weekdays", time: "09:00" },
   on: true,
+  until: null,
 });
 
 function shownRoomIn(context: RoomTabContext, routine: RoomRoutine): ShownRoomRoutine {
@@ -583,7 +719,10 @@ type RoomTabAction =
   | { kind: "skipNext"; id: string }
   | { kind: "dontSkip"; id: string };
 
-const ownRoomFields = ({ id, name, agents, what, outcome, schedule, on }: RoomRoutine): RoomRoutine => ({ id, name, agents, what, outcome, schedule, on });
+function ownRoomFields({ id, name, agents, what, outcome, schedule, on, until }: RoomRoutine): RoomRoutine {
+  const lastDay = lastDayOf(until);
+  return { id, name, agents, what, outcome, schedule, on, ...(lastDay && { until: lastDay }) };
+}
 
 function roomRoutineIn(context: RoomTabContext, id: string): RoomRoutine {
   const routine = roomRoutinesIn(context).find((each) => each.id === id);
@@ -613,7 +752,7 @@ const roomTabAction = {
         const before = routines.find((each) => each.id === routine.id);
         const rescheduled = before !== undefined && !sameSchedule(before.schedule, routine.schedule);
         if (rescheduled) setSkip(context, routine.id, null);
-        if (routine.on && (rescheduled || before?.on === false)) startFromNow(context, routine);
+        if (routine.on && (rescheduled || before?.on === false || endedBefore(before))) startFromNow(context, routine);
         saveRoomRoutines(context, before ? routines.map((each) => (each.id === routine.id ? routine : each)) : [routine, ...routines]);
         context.changed();
         return shownRoomIn(context, routine);
@@ -659,7 +798,23 @@ const roomTabAction = {
  */
 const host: CanvasHost = {
   items: {},
-  tools: {},
+  tools: {
+    [GOAL_TOOL]: {
+      description:
+        "Says whether a scheduled routine run met the routine's goal. Call it once, before you end, in a run whose first message asks for it: the run then comes into the user's list only when the goal is met.",
+      input: {
+        type: "object",
+        properties: {
+          met: { type: "boolean", description: "True when the goal is met, false when it isn't." },
+          summary: { type: "string", description: "One line on why." },
+        },
+        required: ["met", "summary"],
+        additionalProperties: false,
+      },
+      onDemand: true,
+      run: (input, context) => reportGoal(input, context),
+    },
+  },
 
   background(context) {
     watchWorkspaces(context);

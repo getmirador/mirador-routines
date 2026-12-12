@@ -22,6 +22,17 @@ const PRESETS = [
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const STATUS_WORDS = { running: "working", finished: "done", failed: "failed", stopped: "stopped" };
+/** Which of a routine's runs come into the workspace's list; the others stay in the routine's fold in the sidebar. */
+const LIST_RULES = [
+  { value: "every", label: "Every run", says: "Each run stands in the workspace's list and tells you when it ends." },
+  { value: "failed", label: "Only failed runs", says: "Runs stay in the routine's fold in the sidebar, quietly; one that fails comes into the list and tells you." },
+  {
+    value: "goal",
+    label: "When the goal is met, or it fails",
+    says: "Runs stay in the routine's fold in the sidebar, quietly; one that meets the goal, fails, or can't say comes into the list and tells you.",
+  },
+];
+const CHIP_WORDS = { failed: "Only failed runs come up", goal: "Comes up when the goal is met" };
 const TEMPLATES = [
   {
     name: "Morning triage",
@@ -133,6 +144,8 @@ const pad = (number) => String(number).padStart(2, "0");
 const clock = (time) => `${pad(new Date(time).getHours())}:${pad(new Date(time).getMinutes())}`;
 const dayWords = (time) => `${DAYS[new Date(time).getDay()]} ${new Date(time).getDate()}`;
 const dateWords = (time) => `${dayWords(time)} ${MONTHS[new Date(time).getMonth()]}, ${clock(time)}`;
+const dayOfMonth = (time) => `${new Date(time).getDate()} ${MONTHS[new Date(time).getMonth()]}`;
+const goalWords = (verdict) => (verdict.met ? "goal met" : "goal not met");
 const runKey = (run) => `${run.routineId}:${run.startedAt}`;
 
 const startOfDay = (time) => {
@@ -201,7 +214,7 @@ function runControl(run, tag, attributes, ...children) {
 }
 
 function runDot(run, at, moved) {
-  const hint = [run.routineName, STATUS_WORDS[run.status] ?? run.status, dateWords(run.startedAt), run.problem].filter(Boolean).join(" · ");
+  const hint = [run.routineName, STATUS_WORDS[run.status] ?? run.status, run.verdict && goalWords(run.verdict), dateWords(run.startedAt), run.problem].filter(Boolean).join(" · ");
   return runControl(run, "button", {
     class: `dot ${run.status}${moved.has(runKey(run)) ? " fresh" : ""}`,
     style: at ? `--x:${at(run.startedAt)}` : null,
@@ -352,8 +365,14 @@ const skippedNote = (routine) =>
     ? null
     : [el("span", { class: "skipped-note", "data-hint": `Won't run ${dateWords(routine.skipped)}` }, el("s", { text: `${DAYS[new Date(routine.skipped).getDay()]} ${clock(routine.skipped)}` }), " skipped"), " · "];
 
+const hasEnded = (routine) => routine.endsAt != null && routine.endsAt < Date.now();
+const endNote = (routine) => (routine.endsAt == null || hasEnded(routine) ? null : [" · ", el("span", { class: "until-note", text: `until ${dayOfMonth(routine.endsAt)}` })]);
+
 function card(routine, moved) {
   const history = runsOf(routine).slice(0, HISTORY_DOTS).reverse();
+  const listChip = CHIP_WORDS[routine.runsInList]
+    ? el("span", { class: "chip list-rule", "data-hint": "Its other runs stay in its fold in the sidebar", text: CHIP_WORDS[routine.runsInList] })
+    : null;
   const when = routine.problem
     ? el("p", { class: "when-words failed" }, `${routine.words} — ${routine.problem}`)
     : el(
@@ -363,9 +382,12 @@ function card(routine, moved) {
         routine.on ? skippedNote(routine) : null,
         !routine.on
           ? el("span", { class: "paused", text: "switched off" })
-          : routine.nextRunAt === null
-            ? el("span", { class: "paused", text: "never runs" })
-            : live("until", routine.nextRunAt, { class: "countdown", "data-hint": `Next run ${dateWords(routine.nextRunAt)}` }),
+          : hasEnded(routine)
+            ? el("span", { class: "paused ended", text: `ended ${dayOfMonth(routine.endsAt)}` })
+            : routine.nextRunAt === null
+              ? el("span", { class: "paused", text: "never runs" })
+              : live("until", routine.nextRunAt, { class: "countdown", "data-hint": `Next run ${dateWords(routine.nextRunAt)}` }),
+        routine.on ? endNote(routine) : null,
       );
   return el(
     "li",
@@ -395,7 +417,7 @@ function card(routine, moved) {
       el(
         "div",
         { class: "about" },
-        el("div", { class: "title-line" }, el("h3", { text: routine.name || "Untitled routine" }), el("span", { class: "chip", text: runsOnWords(routine) })),
+        el("div", { class: "title-line" }, el("h3", { text: routine.name || "Untitled routine" }), el("span", { class: "chip", text: runsOnWords(routine) }), listChip),
         when,
         el("p", { class: "what", text: routine.what.split("\n")[0] }),
         history.length > 0 ? el("div", { class: "history", "aria-label": "Last runs" }, ...history.map((run) => runDot(run, null, moved))) : null,
@@ -578,6 +600,20 @@ function editorFor(routine) {
   presets.addEventListener("change", showDetail);
   for (const input of [time, every, cron, ...dayChips.map((chip) => chip.firstChild)]) input.addEventListener("input", preview);
 
+  const until = el("input", { type: "date", name: "until", value: routine.until ?? "", "aria-label": "Run until" });
+  const untilField = el("label", { class: "field" }, el("span", { text: "Run until" }), until, el("p", { class: "hint", text: "The last day it runs, whatever came of its runs. Empty runs it with no end." }));
+  const listRule = inRoom ? null : el("select", { name: "runsInList", "aria-label": "Runs in the list" }, ...LIST_RULES.map(({ value, label }) => el("option", { value, selected: value === (routine.runsInList ?? "every") }, label)));
+  const listRuleSays = el("p", { class: "hint" });
+  const goal = el("textarea", { name: "goal", placeholder: "The flight costs less than 300 EUR", rows: 2, "aria-label": "Goal" });
+  goal.value = routine.goal ?? "";
+  const goalField = el("label", { class: "field" }, el("span", { text: "Goal" }), goal);
+  const showListRule = () => {
+    if (inRoom) return;
+    listRuleSays.textContent = LIST_RULES.find(({ value }) => value === listRule.value).says;
+    goalField.hidden = listRule.value !== "goal";
+  };
+  listRule?.addEventListener("change", showListRule);
+
   const close = () => {
     editing = null;
     draw();
@@ -594,6 +630,7 @@ function editorFor(routine) {
           what: what.value.trim(),
           outcome: outcome.value.trim(),
           schedule: scheduleFrom(form),
+          until: until.value || null,
         }
       : {
           ...routine,
@@ -603,6 +640,9 @@ function editorFor(routine) {
           what: what.value.trim(),
           outcome: outcome.value.trim(),
           schedule: scheduleFrom(form),
+          until: until.value || null,
+          runsInList: listRule.value,
+          goal: goal.value.trim(),
         };
     return send({ kind: "save", routine: payload }).then((saved) => {
       if (!saved) return;
@@ -631,6 +671,7 @@ function editorFor(routine) {
       outcomeField,
       el("div", { class: "field" }, el("span", { text: "When" }), presets, detail),
       previewLine,
+      untilField,
       el(
         "div",
         { class: "buttons" },
@@ -648,6 +689,8 @@ function editorFor(routine) {
       outcomeField,
       el("div", { class: "field" }, el("span", { text: "When" }), presets, detail),
       previewLine,
+      el("div", { class: "pair" }, untilField, el("label", { class: "field" }, el("span", { text: "Runs in the list" }), listRule, listRuleSays)),
+      goalField,
       el(
         "div",
         { class: "buttons" },
@@ -658,6 +701,7 @@ function editorFor(routine) {
     );
   }
   showDetail();
+  showListRule();
   return el("li", { class: "editing", "data-id": routine.id }, form);
 }
 
@@ -760,6 +804,7 @@ function runRow(run, moved) {
       when,
       canOpenRun(run) ? el("span", { class: "go-to" }, arrowIcon()) : null,
       run.problem ? el("span", { class: "run-problem", text: run.problem }) : null,
+      run.verdict ? el("span", { class: `run-verdict ${run.verdict.met ? "met" : "not-met"}` }, el("b", { text: goalWords(run.verdict) }), run.verdict.summary ? ` · ${run.verdict.summary}` : "") : null,
     ),
   );
 }
@@ -1006,6 +1051,11 @@ button.run-open:hover .go-to, button.run-open:focus-visible .go-to { opacity: 1;
 .run-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color .15s; }
 .run-when { color: var(--faint); font-size: .88rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .run-problem { grid-column: 3 / -1; color: var(--danger); font-size: .85rem; }
+.run-verdict { grid-column: 3 / -1; color: var(--muted); font-size: .85rem; }
+.run-verdict b { font-weight: 600; }
+.run-verdict.met b { color: var(--ok); }
+.until-note { color: var(--muted); }
+.chip.list-rule { color: var(--accent); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 30%, var(--border)); }
 .run-list li.fresh { animation: slide-in .6s cubic-bezier(.2, .8, .3, 1); }
 @keyframes slide-in { from { opacity: 0; transform: translateY(-.6rem); background: var(--accent-soft); } }
 .run-list li.changed .status-dot { animation: burst .9s ease-out; }
