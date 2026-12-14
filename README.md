@@ -1,6 +1,6 @@
 # Routines
 
-A [Mirador](https://github.com/sodre90/mirador) plugin that runs a prompt in a workspace or a room on a schedule you set.
+A [Mirador](https://github.com/getmirador/mirador) plugin that runs a prompt in a workspace or a room on a schedule you set.
 
 ![Each run is a conversation of its own, waiting in the sidebar once it's done](screenshots/runs-in-the-sidebar.png)
 
