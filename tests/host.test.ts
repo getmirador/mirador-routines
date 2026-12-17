@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, setSystemTime } from "bun:test";
-import host, { GOAL_TOOL, checkAll, checkRooms, comesUp, promptFor, roomPromptFor, tellRoomRunAnswered, watchWorkspaces, type RoomRoutine, type RoomRun, type Routine, type Run, type ShownRoomRoutine, type ShownRoutine } from "../host.ts";
+import host, { GOAL_TOOL, NOTE_MOST_CHARACTERS, NOTE_TOOL, checkAll, checkRooms, comesUp, promptFor, roomPromptFor, tellRoomRunAnswered, watchWorkspaces, type Note, type RoomRoutine, type RoomRun, type Routine, type Run, type ShownRoomRoutine, type ShownRoutine } from "../host.ts";
 import type { PluginActivityEvent, PluginBackgroundContext, PluginRoomAgent, RoomPluginPost, RoomTabContext, StartedConversation, WorkspaceConversationStart, WorkspaceTabContext } from "../mirador/api.ts";
 import { runTitle, type Schedule } from "../schedule.ts";
 
@@ -581,11 +581,105 @@ describe("a routine that keeps its runs in a fold", () => {
   });
 });
 
-test("a run's message says what to do, what should come of it, and that it is a scheduled run", () => {
+test("a run's message says what to do, what should come of it, that it is a scheduled run, and asks for a note for the next", () => {
   expect(promptFor(routine({ id: "r1", what: "Read the newest e2e results", outcome: "a page listing what failed and why" }))).toBe(
-    "Read the newest e2e results\n\n---\nThis is a scheduled run of the routine \"Check e2e results\". End with a page listing what failed and why.",
+    [
+      "Read the newest e2e results",
+      "",
+      "---",
+      'This is a scheduled run of the routine "Check e2e results". End with a page listing what failed and why.',
+      "",
+      "No earlier run of this routine left a note. Don't look for earlier runs in Mirador's files or its database.",
+      "",
+      "Before you end, call the canvas tool routine_note through use_tool, with text: a note for the routine's next run, in at most 4000 characters, saying what you found and what it should compare with or pick up.",
+    ].join("\n"),
   );
   expect(promptFor(routine({ id: "r1", outcome: "  " }))).toContain("End with a short page saying what you found.");
+});
+
+describe("a run's note for the next run", () => {
+  const leaveNote = (conversationId: string, text: unknown) => host.tools[NOTE_TOOL]!.run({ text }, { conversationId } as never);
+  const ending = (conversationId: string, ended: "finished" | "failed"): PluginActivityEvent => ({
+    kind: "turn-ended",
+    ended,
+    conversationId,
+    conversationTitle: "Check e2e results",
+    at: at(12, 9, 40).getTime(),
+  });
+  const noteFrom = (from: string, text: string): Note => ({ text, from, at: expect.any(Number) as unknown as number });
+
+  test("goes into the next run's message, quoted under the run that left it, and the newest replaces the one before", async () => {
+    const { context, workspaces } = fakeContext([{ id: "w1", name: "shop", routines: [routine({ id: "r1" })] }]);
+    watchWorkspaces(context);
+    await checkAll(context, at(12, 9));
+    expect(leaveNote("c-1", "  3 open PRs: 41, 42, 45\nNone needs a review  ")).toBe("Noted: the routine's next run starts with this note.");
+    await checkAll(context, at(13, 9));
+    const second = workspaces[0]!.started[1]!.prompt;
+    expect(second).toBe(promptFor(routine({ id: "r1" }), noteFrom("Check e2e results · 12 Nov", "3 open PRs: 41, 42, 45\nNone needs a review")));
+    expect(second).toContain('The routine\'s run "Check e2e results · 12 Nov" left this note for the next one:\n\n> 3 open PRs: 41, 42, 45\n> None needs a review\n\n');
+    expect(second).toContain("It replaces the previous run's note above, so carry over what still matters from it.");
+    leaveNote("c-2", "PR 45 merged");
+    await checkAll(context, at(16, 9));
+    expect(workspaces[0]!.started[2]!.prompt).toContain("> PR 45 merged\n");
+    expect(workspaces[0]!.started[2]!.prompt).not.toContain("41, 42");
+  });
+
+  test("stays as it was through runs that ended without leaving one, finished or failed, and goes only to its own routine", async () => {
+    const { context, workspaces } = fakeContext([{ id: "w1", name: "shop", routines: [routine({ id: "r1" }), routine({ id: "r2", name: "Other" })] }]);
+    watchWorkspaces(context);
+    await checkAll(context, at(12, 9));
+    leaveNote("c-1", "From the 12th");
+    host.activity!(ending("c-1", "finished"), { storage: storageOf() } as never);
+    host.activity!(ending("c-2", "finished"), { storage: storageOf() } as never);
+    await checkAll(context, at(13, 9));
+    host.activity!(ending("c-3", "finished"), { storage: storageOf() } as never);
+    await checkAll(context, at(16, 9));
+    host.activity!(ending("c-5", "failed"), { storage: storageOf() } as never);
+    await checkAll(context, at(17, 9));
+    const prompts = workspaces[0]!.started.map(({ prompt }) => prompt);
+    expect(prompts[4], "r1 on the 16th, after a run that finished without one").toContain("> From the 12th");
+    expect(prompts[6], "r1 on the 17th, after a run that failed").toContain("> From the 12th");
+    expect(prompts[3], "r2 on the 13th").toContain("No earlier run of this routine left a note.");
+  });
+
+  test("goes into a run started by Run now, and only the routine's newest run leaves one: an older run asked later, or still at work, doesn't", async () => {
+    const { context, workspaces, tabContext } = fakeContext([{ id: "w1", name: "shop", routines: [routine({ id: "r1" })] }]);
+    watchWorkspaces(context);
+    await checkAll(context, at(12, 9));
+    leaveNote("c-1", "From the 12th");
+    setSystemTime(at(12, 11));
+    try {
+      await host.workspaceTab!.action!({ kind: "runNow", id: "r1" }, tabContext("w1") as never);
+    } finally {
+      setSystemTime();
+    }
+    expect(workspaces[0]!.started[1]!.prompt).toContain("> From the 12th");
+    expect(leaveNote("c-2", "From Run now")).toBe("Noted: the routine's next run starts with this note.");
+    expect(leaveNote("c-1", "From the 12th, asked again")).toBe('Not kept: the routine\'s newer run "Check e2e results · 12 Nov" has started since, and its note is the one the next run gets.');
+    await checkAll(context, at(13, 9));
+    expect(workspaces[0]!.started[2]!.prompt).toContain("> From Run now\n");
+  });
+
+  test("is refused when empty, too long, from a conversation no routine started, or once its routine is deleted, which drops its note", async () => {
+    const { context, workspaces, tabContext } = fakeContext([{ id: "w1", name: "shop", routines: [routine({ id: "r1" })] }]);
+    watchWorkspaces(context);
+    await checkAll(context, at(12, 9));
+    expect(() => leaveNote("c-1", "   ")).toThrow("Write what the routine's next run should know.");
+    expect(() => leaveNote("c-1", 42)).toThrow("Write what the routine's next run should know.");
+    expect(() => leaveNote("c-1", "x".repeat(NOTE_MOST_CHARACTERS + 1))).toThrow(`Keep the note to 4000 characters; this one has 4001.`);
+    expect(() => leaveNote("someone-else", "hi")).toThrow("This conversation isn't a routine's run, so no later run would read a note.");
+    leaveNote("c-1", "kept");
+    expect(workspaces[0]!.kept["notes"]).toEqual({ r1: noteFrom("Check e2e results · 12 Nov", "kept") });
+    host.workspaceTab!.action!({ kind: "delete", id: "r1" }, tabContext("w1") as never);
+    expect(workspaces[0]!.kept["notes"]).toEqual({});
+    expect(() => leaveNote("c-1", "late")).toThrow("This run's routine was deleted, so no later run would read a note.");
+  });
+
+  test("is asked for after the goal the run reports on, when the routine has one, as a second call", () => {
+    const prompt = promptFor(routine({ id: "r1", runsInList: "goal", goal: "No test fails" }), noteFrom("Check e2e results · 12 Nov", "All green"));
+    expect(prompt.indexOf("> All green")).toBeLessThan(prompt.indexOf("The routine's goal: No test fails"));
+    expect(prompt.indexOf("Before you end, call the canvas tool routine_goal")).toBeLessThan(prompt.indexOf("Also before you end, call the canvas tool routine_note"));
+  });
 });
 
 describe("room routines", () => {

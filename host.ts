@@ -31,6 +31,14 @@ export interface Verdict {
   summary: string;
 }
 
+/** What a run left for its routine's next run, which starts with it, and the run that left it. */
+export interface Note {
+  text: string;
+  /** The title of the run that left it, such as "Morning triage · 15 Dec". */
+  from: string;
+  at: number;
+}
+
 /** A job a workspace runs on its own: what to do, what should come of it, and when. */
 export interface Routine {
   id: string;
@@ -170,6 +178,8 @@ const runsIn = (context: { storage: CanvasPluginStorage }) => (context.storage.g
 const firedIn = (context: { storage: CanvasPluginStorage }) => (context.storage.get("fired") ?? {}) as Record<string, number>;
 /** Each routine's slot that won't run, kept apart from the routine so the editor's Save leaves it be. */
 const skipsIn = (context: { storage: CanvasPluginStorage }) => (context.storage.get("skipped") ?? {}) as Record<string, number>;
+/** Each routine's newest note, kept apart from its runs so neither trimming the runs nor a run that left none loses it. */
+const notesIn = (context: { storage: CanvasPluginStorage }) => (context.storage.get("notes") ?? {}) as Record<string, Note>;
 
 const saveRoutines = (context: { storage: CanvasPluginStorage }, routines: Routine[]) => context.storage.set("routines", routines);
 const saveRuns = (context: { storage: CanvasPluginStorage }, runs: Run[]) => context.storage.set("runs", runs.slice(-RUNS_KEPT));
@@ -179,17 +189,43 @@ function setSkip(context: { storage: CanvasPluginStorage }, routineId: string, s
   context.storage.set("skipped", slot === null ? others : { ...others, [routineId]: slot });
 }
 
+function setNote(context: { storage: CanvasPluginStorage }, routineId: string, note: Note | null) {
+  const { [routineId]: _, ...others } = notesIn(context);
+  context.storage.set("notes", note === null ? others : { ...others, [routineId]: note });
+}
+
 /** The canvas tool a run's agent reports on its routine's goal with. */
 export const GOAL_TOOL = "routine_goal";
+/** The canvas tool a run's agent leaves a note for its routine's next run with. */
+export const NOTE_TOOL = "routine_note";
+/** Every next run's first message carries the note, so it stays short. */
+export const NOTE_MOST_CHARACTERS = 4000;
 
-/** The message the run's conversation starts on: the work, what should come of it, and the goal to report on, under one. */
-export function promptFor(routine: Routine) {
+/**
+ * What the run hears of the runs before it: the note the last one that left one left, which is all it needs, so it
+ * doesn't go digging for earlier runs in Mirador's own files.
+ */
+function handedOver(note: Note | undefined) {
+  const lookNowhereElse = "Don't look for earlier runs in Mirador's files or its database.";
+  if (!note) return `No earlier run of this routine left a note. ${lookNowhereElse}`;
+  const quoted = note.text.split("\n").map((line) => `> ${line}`).join("\n");
+  return `The routine's run "${note.from}" left this note for the next one:\n\n${quoted}\n\nThis note is how its runs hand over. ${lookNowhereElse}`;
+}
+
+const askedForANote = (note: Note | undefined, alsoReportsAGoal: boolean) =>
+  `${alsoReportsAGoal ? "Also before" : "Before"} you end, call the canvas tool ${NOTE_TOOL} through use_tool, with text: a note for the routine's next run, in at most ${NOTE_MOST_CHARACTERS} characters, saying what you found and what it should compare with or pick up.${note ? " It replaces the previous run's note above, so carry over what still matters from it." : ""}`;
+
+/**
+ * The message the run's conversation starts on: the work, what should come of it, the previous run's note, and the goal
+ * to report on and the note to leave, under one.
+ */
+export function promptFor(routine: Routine, note?: Note) {
   const ending = `This is a scheduled run of the routine "${routine.name}". End with ${routine.outcome.trim() || "a short page saying what you found"}.`;
-  const goal =
-    routine.runsInList === "goal"
-      ? `\n\nThe routine's goal: ${routine.goal?.trim()}\nBefore you end, call the canvas tool ${GOAL_TOOL} through use_tool, with met: true if the goal is met and false if it isn't, and a one-line summary of why.`
-      : "";
-  return `${routine.what}\n\n---\n${ending}${goal}`;
+  const reportsAGoal = routine.runsInList === "goal";
+  const goal = reportsAGoal
+    ? `\n\nThe routine's goal: ${routine.goal?.trim()}\nBefore you end, call the canvas tool ${GOAL_TOOL} through use_tool, with met: true if the goal is met and false if it isn't, and a one-line summary of why.`
+    : "";
+  return `${routine.what}\n\n---\n${ending}\n\n${handedOver(note)}${goal}\n\n${askedForANote(note, reportsAGoal)}`;
 }
 
 /** The message a room routine posts to the room timeline: tagging its agents, or plain text when tagging none. */
@@ -310,7 +346,7 @@ async function startRun(context: WorkspaceTabContext, routine: Routine, slot: Da
   try {
     const started: StartedConversation = await context.startConversation({
       profileId: routine.profile.id,
-      prompt: promptFor(routine),
+      prompt: promptFor(routine, notesIn(context)[routine.id]),
       title: begun.title,
       model: routine.model?.id,
       effort: routine.effort?.id,
@@ -515,6 +551,28 @@ export function reportGoal(input: unknown, { conversationId }: Pick<CanvasToolCo
   return met ? "Noted: the goal is met." : "Noted: the goal isn't met.";
 }
 
+/** The routine's run that started its conversation last: runs are kept in the order their conversations started. */
+const newestRunOf = (runs: Run[], routineId: string) => runs.filter((each) => each.routineId === routineId && each.conversationId !== "").at(-1)!;
+
+/**
+ * Keeps a run's note for its routine's next run, in place of the one before. Only the routine's newest run hands over,
+ * so an older run, asked something later or still at work when a newer one ended, doesn't put its older news back.
+ */
+export function leaveNote(input: unknown, { conversationId }: Pick<CanvasToolContext, "conversationId">): string {
+  const found = runOf(conversationId);
+  if (!found) throw new Error("This conversation isn't a routine's run, so no later run would read a note.");
+  const { workspace, runs, run } = found;
+  if (!routinesIn(workspace).some(({ id }) => id === run.routineId)) throw new Error("This run's routine was deleted, so no later run would read a note.");
+  const { text } = input as { text: unknown };
+  const note = typeof text === "string" ? text.trim() : "";
+  if (note === "") throw new Error("Write what the routine's next run should know.");
+  if (note.length > NOTE_MOST_CHARACTERS) throw new Error(`Keep the note to ${NOTE_MOST_CHARACTERS} characters; this one has ${note.length}.`);
+  const newest = newestRunOf(runs, run.routineId);
+  if (newest.conversationId !== run.conversationId) return `Not kept: the routine's newer run "${newest.title}" has started since, and its note is the one the next run gets.`;
+  setNote(workspace, run.routineId, { text: note, from: run.title, at: Date.now() });
+  return "Noted: the routine's next run starts with this note.";
+}
+
 /**
  * What the plugin watches: the workspaces Mirador has open, remembered so a run's conversation ending can be placed in
  * its workspace. Runs left working when Mirador stopped ended as stopped: nothing is running them.
@@ -649,6 +707,7 @@ const tabAction = {
       case "delete":
         saveRoutines(context, routinesIn(context).filter((each) => each.id !== asked.id));
         setSkip(context, asked.id, null);
+        setNote(context, asked.id, null);
         context.changed();
         return null;
       case "toggle": {
@@ -813,6 +872,20 @@ const host: CanvasHost = {
       },
       onDemand: true,
       run: (input, context) => reportGoal(input, context),
+    },
+    [NOTE_TOOL]: {
+      description:
+        "Leaves a note for the next scheduled run of this routine: what this run found, and what the next one should compare with or pick up. Call it once, before you end, in a run whose first message asks for it. The next run's first message carries it, in place of the note this run got.",
+      input: {
+        type: "object",
+        properties: {
+          text: { type: "string", description: `The note, at most ${NOTE_MOST_CHARACTERS} characters.` },
+        },
+        required: ["text"],
+        additionalProperties: false,
+      },
+      onDemand: true,
+      run: (input, context) => leaveNote(input, context),
     },
   },
 

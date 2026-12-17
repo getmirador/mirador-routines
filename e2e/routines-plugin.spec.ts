@@ -292,6 +292,27 @@ test("the Routines tab draws the workspace's routines, edits one, runs it now, a
     await expect(page).not.toHaveURL(before);
     await expect(page.locator(".timeline:visible .message.user", { hasText: "Read the newest e2e results." })).toBeVisible();
   });
+
+  await test.step("a run leaves a note with routine_note, and the routine's next run starts with it", async () => {
+    await tabToggle(page).click();
+    const tab = tabView(page);
+    await expect(tab.locator(".routines h1")).toHaveText("Routines");
+    await tab.getByRole("button", { name: "Edit" }).click();
+    await tab.locator('[name="what"]').fill('CANVAS use_tool {"tool":"routine_note","input":{"text":"Two tests failed: login, checkout"}}');
+    await tab.getByRole("button", { name: "Save routine" }).click();
+    const doneRuns = tab.locator(".week .lane", { hasText: "Check e2e results" }).locator(".dot.finished");
+    const doneBefore = await doneRuns.count();
+    const promptsBeforeTheNote = agentSaw().length;
+    await tab.getByRole("button", { name: "Run now" }).click();
+    await expect(doneRuns, "the run that leaves the note has ended").toHaveCount(doneBefore + 1);
+    expect(agentSaw().slice(promptsBeforeTheNote)).toContain("No earlier run of this routine left a note.");
+
+    const promptsBeforeTheNext = agentSaw().length;
+    await tab.getByRole("button", { name: "Run now" }).click();
+    await expect
+      .poll(() => agentSaw().slice(promptsBeforeTheNext))
+      .toContain('left this note for the next one:\n\n> Two tests failed: login, checkout\n\nThis note is how its runs hand over.');
+  });
 });
 
 test("in a room, Routines posts to the timeline tagging room agents, tracks answers, jumps to runs, and gives members a read-only view", async ({ page, browser }) => {

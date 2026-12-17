@@ -2,11 +2,11 @@
   "name": "routines",
   "title": "Routines",
   "icon": "icon.svg",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "api": 35,
   "startsConversations": true,
   "postsInRooms": true,
-  "description": "Run a prompt in a workspace or a room on a schedule you set: weekdays, every day, chosen days, every few hours, or a cron line. In a workspace, each routine names a profile and starts a fresh conversation when due; it can keep its runs in a fold of their own in the sidebar, bringing into the list only those that fail, or those that meet a goal you write, and it can stop on a last day you set. In a room, each routine posts to the room timeline tagging the room agents you chose (or posts a plain scheduled reminder) so everyone sees the run and its thread. The Routines tab shows the week of runs, past and coming, counts down to each routine's next run, edits them, starts one now or skips its next run, and opens the conversation or jumps to the room message of any run.",
+  "description": "Run a prompt in a workspace or a room on a schedule you set: weekdays, every day, chosen days, every few hours, or a cron line. In a workspace, each routine names a profile and starts a fresh conversation when due; it can keep its runs in a fold of their own in the sidebar, bringing into the list only those that fail, or those that meet a goal you write, and it can stop on a last day you set. Each run leaves a note for the next, which starts with it, so a run can say what changed since the last one. In a room, each routine posts to the room timeline tagging the room agents you chose (or posts a plain scheduled reminder) so everyone sees the run and its thread. The Routines tab shows the week of runs, past and coming, counts down to each routine's next run, edits them, starts one now or skips its next run, and opens the conversation or jumps to the room message of any run.",
   "tagline": "Run scheduled prompts in workspaces and rooms.",
   "screenshots": [
     { "path": "screenshots/runs-in-the-sidebar.png", "caption": "Each run is a conversation of its own, waiting in the sidebar once it's done" },

@@ -18,10 +18,16 @@ a run that meets it comes into the list. A run that asks you something, or that 
 **Run until** sets a last day: the routine stops after it, whatever came of its runs, and a later day starts it again
 from then.
 
+Each run hands over to the next with a note. Before it ends, the run's agent leaves one with the `routine_note` tool:
+what it found, and what the next run should compare with or pick up, in at most 4000 characters. The next run's first
+message carries the note, quoted under the run that left it, so a morning triage can say what changed since yesterday
+without looking for yesterday's conversation, which you may have deleted. Only the newest note is kept: a run that
+leaves none, say one that failed, passes on the note it got, and deleting the routine deletes its note.
+
 A run is judged on the turn it ends. One whose agent ends its turn to wait for a background job is judged then, so in
 goal mode it comes into the list early when it hasn't said anything of the goal yet. A run on a profile that turns
 Routines off, or in a sandbox Routines isn't let into, can't reach `routine_goal`, so it comes into the list as one that
-said nothing.
+said nothing; nor can it reach `routine_note`, so it leaves the note it got for the next run.
 
 In a room (enable **Routines** in **Room Settings → Plugins**), each routine posts to the room timeline on schedule, tagging the room agents you choose—or posting a plain scheduled message with no agents tagged—so everyone in the room sees the run and its thread. The room's owner and approvers can add, edit, skip, and run routines; collaborators and members see the **Routines** tab read-only and can jump straight to any run's message in the room.
 
