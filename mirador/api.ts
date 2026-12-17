@@ -1,5 +1,5 @@
 /**
- * Mirador's canvas plugin API, version 35, as this plugin uses it. Mirador doesn't publish these types yet, so this is a
+ * Mirador's canvas plugin API, version 39, as this plugin uses it. Mirador doesn't publish these types yet, so this is a
  * copy of its shared/canvas-plugins.ts.
  */
 
@@ -391,6 +391,33 @@ export interface WorkspaceTab<State = unknown> {
   action?(action: unknown, context: WorkspaceTabContext): unknown;
 }
 
+export interface PluginWorkspaceTransferContext {
+  workspace: PluginWorkspace;
+  storage: CanvasPluginStorage;
+  sharedStorage: CanvasPluginStorage;
+  profiles(): PluginProfile[];
+  changed(): void;
+}
+
+export interface PluginWorkspaceTransferPlan {
+  state: "new" | "same" | "different";
+  differs?: string[];
+  needs?: string[];
+  cautions?: string[];
+}
+
+export interface PluginWorkspaceTransfer {
+  exportWorkspace(
+    context: Pick<PluginWorkspaceTransferContext, "workspace" | "storage" | "sharedStorage" | "profiles">,
+    options: { includeSecrets: boolean },
+  ): Record<string, unknown> | null | undefined | Promise<Record<string, unknown> | null | undefined>;
+  planImportWorkspace(
+    data: Record<string, unknown>,
+    context: Pick<PluginWorkspaceTransferContext, "workspace" | "storage" | "sharedStorage" | "profiles">,
+  ): PluginWorkspaceTransferPlan | Promise<PluginWorkspaceTransferPlan>;
+  importWorkspace(data: Record<string, unknown>, context: PluginWorkspaceTransferContext): void | Promise<void>;
+}
+
 /** A tool the agent calls on the canvas server, next to show, ask and the rest, or the user runs from the slash menu. */
 export interface CanvasTool<Data = unknown> {
   description: string;
@@ -459,6 +486,7 @@ export interface CanvasHost<Data = unknown> {
   /** A window of the plugin's own, which the user opens from the palette. */
   window?: PluginWindow;
   workspaceTab?: WorkspaceTab;
+  workspaceTransfer?: PluginWorkspaceTransfer;
   roomTab?: RoomTab;
   /**
    * Once, as Mirador starts, after it has picked up the conversations it was running: work the plugin does on its own,

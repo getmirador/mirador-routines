@@ -12,6 +12,7 @@ import type {
   WorkspaceTabContext,
 } from "./mirador/api.ts";
 import { MONTHS_ABBREVIATED, UnusableSchedule, clockWords, describeSchedule, dueSlot, isLastDay, lastDayEnds, nextSlot, runTitle, slotsBetween, type Schedule } from "./schedule.ts";
+import { applyWorkspaceRoutinesImport, exportWorkspaceRoutines, planWorkspaceRoutinesImport } from "./transfer.ts";
 
 /** A model or effort the profile's agent offered, kept with its name for the tab to show. */
 export interface Offered {
@@ -164,7 +165,10 @@ function routinesIn(context: WorkspaceTabContext): Routine[] {
 
 function profileNow(context: WorkspaceTabContext, kept: Routine["profile"] | string): Routine["profile"] {
   const named = typeof kept === "string";
-  const profile = context.profiles().find((each) => (named ? each.name.toLowerCase() === kept.trim().toLowerCase() : each.id === kept.id));
+  const wantedName = (named ? kept : kept.name).trim().toLowerCase();
+  const profile = context.profiles().find((each) =>
+    named || kept.id === "" ? wantedName !== "" && each.name.toLowerCase() === wantedName : each.id === kept.id,
+  );
   if (profile) return { id: profile.id, name: profile.name };
   return named ? { id: "", name: kept } : kept;
 }
@@ -904,6 +908,16 @@ const host: CanvasHost = {
   },
 
   workspaceTab: tabAction,
+  workspaceTransfer: {
+    exportWorkspace: (context) => exportWorkspaceRoutines(context),
+    planImportWorkspace: (data, context) => planWorkspaceRoutinesImport(data, context),
+    importWorkspace: (data, context) =>
+      applyWorkspaceRoutinesImport(data, context, {
+        startFromNow,
+        clearSkip: (ctx, id) => setSkip(ctx, id, null),
+        hasEnded,
+      }),
+  },
   roomTab: roomTabAction,
 };
 

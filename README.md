@@ -8,7 +8,8 @@ In a workspace, each routine is a name, a profile, what the agent should do, wha
 runs: weekdays, every day, chosen days at a time, every few hours, or a cron line. It runs on the profile's model and
 effort, or on ones of its own, chosen from those the profile's agent offers. When one is due, Mirador starts a fresh
 conversation for it in the workspace, which works on the message and then waits for you like any other: a *Done* mark
-in the sidebar, a notification, a place in the phone app.
+in the sidebar, a notification, a place in the phone app. Workspace routine definitions export and import through Mirador's
+**Settings › Export and import** (Plugin API 39), remapping profiles by name and leaving local run history behind.
 
 A routine that runs often can keep its runs out of the way. Under **Runs in the list**, *Only failed runs* keeps each
 run in a fold of the routine's own in the workspace's sidebar, where it works quietly: no notification, no *Done*
