@@ -2,7 +2,7 @@
   "name": "routines",
   "title": "Routines",
   "icon": "icon.svg",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "api": 39,
   "startsConversations": true,
   "postsInRooms": true,

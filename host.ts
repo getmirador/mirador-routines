@@ -611,7 +611,7 @@ const tabState = (context: WorkspaceTabContext) => ({
   workspace: context.workspace.name,
   routines: routinesIn(context).map((routine) => shownIn(context, routine)),
   runs: runsIn(context).slice().reverse(),
-  profiles: context.profiles().map(({ id, name, agent, model, effort }) => ({ id, name, agent, model: model?.name ?? null, effort })),
+  profiles: context.profiles().map(({ id, name, agent, model, effort }) => ({ id, name, agent, model: model?.name ?? null, modelId: model?.id ?? null, effort })),
 });
 
 const blankRoutine = (): Routine => ({

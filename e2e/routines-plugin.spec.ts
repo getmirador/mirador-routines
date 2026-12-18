@@ -158,6 +158,33 @@ test("the Routines tab draws the workspace's routines, edits one, runs it now, a
     await expect.poll(agentDid).toContain("set effort to high");
   });
 
+  await test.step("Profile's own names the profile's model as its agent names it now, once the profile's environment renames it, also in an editor left open", async () => {
+    const renameOpus = async (name: string) => {
+      const dialog = await helpers().openProfiles(page);
+      await dialog.locator(".profile-list li", { hasText: "nightly" }).click();
+      await helpers().openProfileTab(dialog, "Launch");
+      await dialog.getByRole("button", { name: "Edit environment" }).click();
+      await dialog.getByLabel("Environment", { exact: true }).fill(`FAKE_ACP_OPUS_NAME="${name}"`);
+      await helpers().openProfileTab(dialog, "Defaults");
+      await dialog.getByLabel("Profile model", { exact: true }).selectOption("opus", { timeout: 60_000 });
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(dialog.locator(".saved")).toHaveText("Saved");
+      await dialog.getByRole("button", { name: "Close" }).click();
+    };
+    const tab = tabView(page);
+    const models = tab.locator('[name="model"] option');
+
+    await renameOpus("Opus 4.7");
+    await tab.getByRole("button", { name: "Edit" }).click();
+    await expect(models, "not the name the runs before the rename were offered").toHaveText(["Profile's own · Opus 4.7", "Default (recommended)", "Opus 4.7", "Haiku"]);
+
+    await renameOpus("Opus 5");
+    await expect(models).toHaveText(["Profile's own · Opus 5", "Default (recommended)", "Opus 5", "Haiku"]);
+    await expect(tab.locator('[name="model"]'), "the open editor keeps the model the routine chose").toHaveValue("opus");
+    await tab.getByRole("button", { name: "Cancel" }).click();
+    await expect(tab.locator(".editor")).toHaveCount(0);
+  });
+
   await test.step("a renamed profile keeps its routine: the card names it by its new name, and Run now starts on it", async () => {
     const dialog = await helpers().openProfiles(page);
     await dialog.locator(".profile-list li", { hasText: "nightly" }).click();

@@ -81,7 +81,7 @@ const opensConversations = !inRoom && typeof window.mirador.openConversation ===
 const opensRoomMessages = inRoom && typeof window.mirador.openRoomMessage === "function";
 
 let state = { routines: [], runs: [], profiles: [], agents: [] };
-/** The routine being written, and the editor's own node, which outlives every drawing of the page until it closes. */
+/** The routine being written, the editor's own node, which outlives every drawing of the page until it closes, and its choices' refresh. */
 let editing = null;
 let drawnDay = null;
 let drawnBefore = false;
@@ -436,24 +436,15 @@ const runsOnWords = (routine) =>
       : "Room message"
     : [routine.profile.name || "no profile", routine.model?.name, routine.effort?.name].filter(Boolean).join(" · ");
 
-/** What each profile's agent offers, asked once while the page lives; one that didn't answer is asked again the next time. */
-const offeredBy = new Map();
-function askOffered(profileId) {
-  if (!offeredBy.has(profileId)) {
-    const forget = () => offeredBy.delete(profileId);
-    const asking = window.mirador.send({ kind: "choices", profileId }).then(
-      (offered) => offered ?? (forget(), null),
-      (error) => (forget(), Promise.reject(error)),
-    );
-    offeredBy.set(profileId, asking);
-  }
-  return offeredBy.get(profileId);
-}
-
 /**
  * The editor's Model and Effort, filled from what the profile's agent offers once it answers. What the routine saved stays
  * offered and chosen while the agent is asked, when it can't be, and when it no longer lists it; choosing another
  * profile goes back to that profile's own.
+ *
+ * The agent is asked each time the editor opens, and again with each state that comes while it is open, because a
+ * profile saved with another environment can rename its models without its state changing: the state names the
+ * profile's model from its older conversations. Mirador keeps the agent's answer until the profile changes, so asking
+ * again is cheap.
  */
 function choicesOf(routine, profileSelect) {
   const model = el("select", { name: "model", "aria-label": "Model" });
@@ -466,14 +457,21 @@ function choicesOf(routine, profileSelect) {
   effort.addEventListener("change", () => (chosen.effort = effort.value));
 
   const profileNow = () => state.profiles.find((each) => each.id === profileSelect.value);
+  /** Lists the options again only when they changed, so a refresh leaves a list the user has open alone. */
   const fill = (select, ownWords, offered, savedChoice, chosenId) => {
     const unlisted = savedChoice && !offered.some(({ id }) => id === savedChoice.id) ? [savedChoice] : [];
-    select.replaceChildren(el("option", { value: "" }, ownWords), ...[...offered, ...unlisted].map(({ id, name }) => el("option", { value: id }, name)));
+    const listed = [{ id: "", name: ownWords }, ...offered, ...unlisted];
+    const listedWords = JSON.stringify(listed);
+    if (select.dataset.listed !== listedWords) {
+      select.replaceChildren(...listed.map(({ id, name }) => el("option", { value: id }, name)));
+      select.dataset.listed = listedWords;
+    }
     select.value = chosenId;
   };
   const show = (offered) => {
     const profile = profileNow();
-    fill(model, profile?.model ? `Profile's own · ${profile.model}` : "Agent's default", offered?.models ?? [], saved.model, chosen.model);
+    const modelName = offered?.models.find(({ id }) => id === profile?.modelId)?.name ?? profile?.model;
+    fill(model, modelName ? `Profile's own · ${modelName}` : "Agent's default", offered?.models ?? [], saved.model, chosen.model);
     fill(effort, profile?.effort ? `Profile's own · ${profile.effort}` : "Agent's default", offered?.efforts ?? [], saved.effort, chosen.effort);
     effortField.hidden = offered !== null && offered.efforts.length === 0 && !saved.effort;
   };
@@ -481,18 +479,31 @@ function choicesOf(routine, profileSelect) {
     note.textContent = text;
     note.classList.toggle("asking", asking);
   };
-  const ask = () => {
+  let latestAsk = 0;
+  let awaitingFirstAnswer = false;
+  /** A quiet ask refreshes what an answer already showed, and leaves it as it is when the agent doesn't answer. */
+  const ask = ({ quietly = false } = {}) => {
+    if (quietly && awaitingFirstAnswer) return;
     const profile = profileNow();
-    show(null);
-    if (!profile) return tell("");
-    tell(`Asking ${profile.name}'s agent for its models…`, true);
-    askOffered(profile.id).then(
+    const thisAsk = ++latestAsk;
+    if (!quietly) {
+      awaitingFirstAnswer = Boolean(profile);
+      show(null);
+      tell(profile ? `Asking ${profile.name}'s agent for its models…` : "", Boolean(profile));
+    }
+    if (!profile) return;
+    window.mirador.send({ kind: "choices", profileId: profile.id }).then(
       (offered) => {
-        if (profileSelect.value !== profile.id) return;
+        if (thisAsk !== latestAsk || (quietly && !offered)) return;
+        awaitingFirstAnswer = false;
         show(offered);
         tell(offered ? "" : "The agent didn't say what it offers, so only the profile's own is here.");
       },
-      (error) => profileSelect.value === profile.id && tell(error.message),
+      (error) => {
+        if (thisAsk !== latestAsk || quietly) return;
+        awaitingFirstAnswer = false;
+        tell(error.message);
+      },
     );
   };
   profileSelect.addEventListener("change", () => {
@@ -506,6 +517,7 @@ function choicesOf(routine, profileSelect) {
   return {
     nodes: [el("div", { class: "pair" }, el("label", { class: "field" }, el("span", { text: "Model" }), model), effortField), note],
     read: () => ({ model: picked(model), effort: effortField.hidden ? null : picked(effort) }),
+    refresh: () => ask({ quietly: true }),
   };
 }
 
@@ -702,12 +714,12 @@ function editorFor(routine) {
   }
   showDetail();
   showListRule();
-  return el("li", { class: "editing", "data-id": routine.id }, form);
+  return { node: el("li", { class: "editing", "data-id": routine.id }, form), refreshChoices: () => choices?.refresh() };
 }
 
 /** Focus goes in as the editor is placed, never a frame later, when it could pull the cursor out of a field already typed in. */
 function openEditor(routine) {
-  editing = { id: routine.id, node: editorFor(routine) };
+  editing = { id: routine.id, ...editorFor(routine) };
   draw();
   editing.node.querySelector(routine.name ? '[name="what"]' : '[name="name"]').focus({ preventScroll: true });
   editing.node.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -862,6 +874,7 @@ function matchColorScheme() {
 window.mirador.onState((shown) => {
   state = shown ?? { routines: [], runs: [], profiles: [] };
   draw();
+  editing?.refreshChoices();
   drawnBefore = true;
 });
 setInterval(tick, 1000);

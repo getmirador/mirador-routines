@@ -195,8 +195,8 @@ describe("the tab", () => {
     expect(upcoming.every((slot) => new Date(slot).getHours() === 9 && slot > Date.now() && slot <= Date.now() + 7 * 24 * 3_600_000)).toBe(true);
     expect(state.runs).toEqual([]);
     expect(state.profiles).toEqual([
-      { id: "daily", name: "Daily", agent: "claude", model: "Opus 5.5", effort: "high" },
-      { id: "local", name: "Local", agent: "pi", model: null, effort: null },
+      { id: "daily", name: "Daily", agent: "claude", model: "Opus 5.5", modelId: "opus", effort: "high" },
+      { id: "local", name: "Local", agent: "pi", model: null, modelId: null, effort: null },
     ]);
   });
 
